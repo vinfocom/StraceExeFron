@@ -171,7 +171,7 @@ export const useFileUpload = () => {
       } else {
         toast.error("Upload request failed.");
       }
-      return { success: false, isLikelyProcessing, message: errorMessage };
+      return { success: false, isUnconfirmed: isLikelyProcessing, message: errorMessage };
     } finally {
       setLoading(false);
     }

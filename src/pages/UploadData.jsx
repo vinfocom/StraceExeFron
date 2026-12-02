@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from "react";
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import { toast } from "react-toastify";
 import { useDropzone } from "react-dropzone";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,7 @@ import { excelApi, mapViewApi, uniReport } from "../api/apiEndpoints";
 import { useFileUpload } from "../hooks/useFileUpload";
 import { useAuth } from "@/context/AuthContext";
 import { resolveCompanyId } from "@/utils/authSession";
+import { dedupeUploadFiles, getEligibleUploadFiles, getUploadFileKey } from "../features/upload/uploadQueue";
 
 const MAX_FILE_SIZE = 500 * 1024 * 1024;
 const MAX_FILE_SIZE_LABEL = "500 MB";
@@ -341,10 +342,11 @@ const FILE_STATUS_META = {
   uploading: { label: "Uploading…", className: "bg-blue-200 text-blue-800" },
   success: { label: "Uploaded", className: "bg-green-200 text-green-800" },
   processing: { label: "Processing…", className: "bg-yellow-200 text-yellow-800" },
+  unconfirmed: { label: "Check upload history", className: "bg-yellow-200 text-yellow-800" },
   error: { label: "Failed", className: "bg-red-200 text-red-800" },
 };
 
-const fileStatusKey = (file) => `${file.name}-${file.size}-${file.lastModified}`;
+const fileStatusKey = getUploadFileKey;
 
 const formatUploadBytes = (bytes) => {
   const value = Number(bytes);
@@ -427,6 +429,10 @@ const UploadDataPage = () => {
   const [uploadedFiles, setUploadedFiles] = useState([]);
   const [activeTab, setActiveTab] = useState("session");
   const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState("");
+  const uploadLockRef = useRef(false);
+  const historyRequestRef = useRef(false);
+  const progressUpdateAtRef = useRef(new Map());
 
   // --- REPORT GENERATION STATE ---
   const [reportFiles, setReportFiles] = useState([]);
@@ -447,7 +453,7 @@ const UploadDataPage = () => {
   const [reportStage, setReportStage] = useState("");
   const [reportElapsedSeconds, setReportElapsedSeconds] = useState(0);
 
-  const { loading, errorLog, uploadFile, setErrorLog } = useFileUpload();
+  const { errorLog, uploadFile, setErrorLog } = useFileUpload();
 
   // ------------------ FILE UPLOAD LOGIC ------------------
   // Uploads a single file and records its status. Server-side, network-log ingestion
@@ -476,6 +482,10 @@ const UploadDataPage = () => {
 
     const result = await uploadFile(formData, (progressEvent) => {
       const progress = normalizeUploadProgress(progressEvent, file);
+      const now = Date.now();
+      const lastUpdate = progressUpdateAtRef.current.get(key) || 0;
+      if (now - lastUpdate < 120 && progress.percent < 100) return;
+      progressUpdateAtRef.current.set(key, now);
       setFileStatuses((prev) => ({
         ...prev,
         [key]: {
@@ -509,39 +519,59 @@ const UploadDataPage = () => {
       ...prev,
       [key]: {
         ...(prev[key] || {}),
-        status: result.isLikelyProcessing ? "processing" : "error",
+        status: result.isUnconfirmed ? "unconfirmed" : "error",
         message: result.message || "Upload failed.",
         uploadHistoryId: result.uploadId ?? result.uploadIds?.[0] ?? null,
       },
     }));
-    // "Still processing in background" isn't a hard failure — let the queue continue.
-    return { ok: Boolean(result.isLikelyProcessing), processing: Boolean(result.isLikelyProcessing) };
+    return { ok: false, processing: false, unconfirmed: Boolean(result.isUnconfirmed) };
   };
 
   // Uploads every selected file sequentially. You can select as many files as you
   // like; they queue up and are sent one request at a time, each shown with its own
   // status below, so a failure on one file doesn't block or get confused with the rest.
   const handleUpload = async () => {
-    const files = toSafeArray(sessionFiles);
+    if (uploadLockRef.current) return;
+    const files = getEligibleUploadFiles(toSafeArray(sessionFiles), fileStatuses);
     if (!files.length) {
-      toast.warn("Please select at least one data file.");
+      toast.warn(sessionFiles.length
+        ? "No new files are ready. Retry failed files individually or check Upload History for pending files."
+        : "Please select at least one data file.");
       return;
     }
 
+    uploadLockRef.current = true;
     setBatchUploading(true);
     let successCount = 0;
     let failCount = 0;
     let processingCount = 0;
+    let unconfirmedCount = 0;
 
-    for (const file of files) {
-      const result = await uploadOneFile(file);
-      if (result.ok) successCount += 1;
-      else failCount += 1;
-      if (result.processing) processingCount += 1;
+    try {
+      for (const file of files) {
+        try {
+          const result = await uploadOneFile(file);
+          if (result.ok) successCount += 1;
+          else failCount += 1;
+          if (result.processing) processingCount += 1;
+          if (result.unconfirmed) unconfirmedCount += 1;
+        } catch (error) {
+          failCount += 1;
+          setFileStatuses((prev) => ({
+            ...prev,
+            [fileStatusKey(file)]: {
+              ...(prev[fileStatusKey(file)] || {}),
+              status: "error",
+              message: error?.message || "Upload failed.",
+            },
+          }));
+        }
+      }
+    } finally {
+      uploadLockRef.current = false;
+      setBatchUploading(false);
+      fetchUploadedFiles({ showLoader: false, showError: false });
     }
-
-    setBatchUploading(false);
-    fetchUploadedFiles();
 
     if (failCount === 0) {
       if (processingCount > 0) {
@@ -554,25 +584,41 @@ const UploadDataPage = () => {
         toast.success(
           successCount === 1 ? "File uploaded successfully!" : `All ${successCount} files uploaded successfully!`
         );
-        resetForm();
+        if (files.length === sessionFiles.length && successCount === files.length) {
+          resetForm();
+        }
       }
     } else {
       toast.error(
-        `${successCount} of ${files.length} file(s) uploaded. ${failCount} failed — see status below and retry.`
+        `${successCount} of ${files.length} file(s) accepted. ${failCount} need attention${unconfirmedCount ? `; ${unconfirmedCount} outcome(s) are unknown, so check Upload History before retrying` : ""}.`
       );
     }
   };
 
   const retryFile = async (file) => {
+    if (uploadLockRef.current || fileStatuses[fileStatusKey(file)]?.status !== "error") return;
+    uploadLockRef.current = true;
     setBatchUploading(true);
-    await uploadOneFile(file);
-    setBatchUploading(false);
-    fetchUploadedFiles();
+    try {
+      await uploadOneFile(file);
+    } catch (error) {
+      setFileStatuses((prev) => ({
+        ...prev,
+        [fileStatusKey(file)]: {
+          ...(prev[fileStatusKey(file)] || {}),
+          status: "error",
+          message: error?.message || "Upload failed.",
+        },
+      }));
+    } finally {
+      uploadLockRef.current = false;
+      setBatchUploading(false);
+      fetchUploadedFiles({ showLoader: false, showError: false });
+    }
   };
 
   const resetForm = () => {
     setSessionFiles([]);
-    setFileStatuses({});
     setRemarks("");
     setErrorLog("");
   };
@@ -587,6 +633,10 @@ const UploadDataPage = () => {
       toast.error(`File type '${file.type || "unknown"}' not supported.`);
       return false;
     }
+    if (file.size === 0) {
+      toast.error(`${file.name} is empty.`);
+      return false;
+    }
     if (file.size > MAX_FILE_SIZE) {
       toast.error(`Size limit exceeded. Maximum allowed file size is ${MAX_FILE_SIZE_LABEL}.`);
       return false;
@@ -597,19 +647,7 @@ const UploadDataPage = () => {
   const onDropSession = useCallback((files) => {
     const valid = toSafeArray(files).filter((f) => validateFile(f, FILE_TYPES, SESSION_FILE_EXTENSIONS));
     if (!valid.length) return;
-    setSessionFiles((prev) => {
-      const next = [...prev];
-      valid.forEach((file) => {
-        const exists = next.some(
-          (item) =>
-            item.name === file.name &&
-            item.size === file.size &&
-            item.lastModified === file.lastModified,
-        );
-        if (!exists) next.push(file);
-      });
-      return next;
-    });
+    setSessionFiles((prev) => dedupeUploadFiles(prev, valid));
   }, []);
 
   const onDropSessionRejected = useCallback((fileRejections) => {
@@ -636,6 +674,7 @@ const UploadDataPage = () => {
     onDropRejected: onDropSessionRejected,
     multiple: true,
     maxSize: MAX_FILE_SIZE,
+    disabled: batchUploading,
   });
 
   const removeFile = (type, index = null) => {
@@ -664,6 +703,10 @@ const UploadDataPage = () => {
   // ------------------ REPORT GENERATION UPLOAD LOGIC ------------------
   const onDropReport = useCallback((files) => {
     const validFiles = toSafeArray(files).filter((file) => {
+      if (file.size === 0) {
+        toast.error(`${file.name} is empty.`);
+        return false;
+      }
       if (file.size <= MAX_FILE_SIZE) return true;
       toast.error(
         `Size limit exceeded for ${file.name}. Maximum allowed file size is ${MAX_FILE_SIZE_LABEL}.`,
@@ -672,19 +715,7 @@ const UploadDataPage = () => {
     });
     if (!validFiles.length) return;
 
-    setReportFiles((prev) => {
-      const next = [...prev];
-      validFiles.forEach((file) => {
-        const exists = next.some(
-          (item) =>
-            item.name === file.name &&
-            item.size === file.size &&
-            item.lastModified === file.lastModified,
-        );
-        if (!exists) next.push(file);
-      });
-      return next;
-    });
+    setReportFiles((prev) => dedupeUploadFiles(prev, validFiles));
     setDiscoveredBands([]);
     setSelectedBands([]);
     setSelectedFileBands({});
@@ -802,10 +833,15 @@ const UploadDataPage = () => {
     }, 1000);
 
     let pollTimer = null;
+    let pollInFlight = false;
+    let reportActive = true;
     if (reportType === "excel") {
       pollTimer = setInterval(async () => {
+        if (pollInFlight || !reportActive) return;
+        pollInFlight = true;
         try {
           const statusData = await uniReport.getExcelReportProgress(jobId);
+          if (!reportActive) return;
           if (statusData && typeof statusData.Progress === "number") {
             setReportProgress(statusData.Progress);
             if (statusData.Stage) setReportStage(statusData.Stage);
@@ -815,8 +851,10 @@ const UploadDataPage = () => {
           }
         } catch {
           // ignore transient polling error
+        } finally {
+          pollInFlight = false;
         }
-      }, 500);
+      }, 2000);
     }
 
     try {
@@ -860,6 +898,7 @@ const UploadDataPage = () => {
 
       if (discoveredBands.length > 0 && bandsToSubmit.length === 0) {
         toast.warn("Please select at least one file band.");
+        reportActive = false;
         if (pollTimer) clearInterval(pollTimer);
         clearInterval(elapsedTimer);
         setReportLoading(false);
@@ -877,6 +916,7 @@ const UploadDataPage = () => {
       const reportHandler = REPORT_TYPE_OPTIONS[reportType] || REPORT_TYPE_OPTIONS.pdf;
       const blob = await reportHandler.generate(formData);
 
+      reportActive = false;
       if (pollTimer) clearInterval(pollTimer);
       clearInterval(elapsedTimer);
       setReportProgress(100);
@@ -906,6 +946,7 @@ const UploadDataPage = () => {
       window.URL.revokeObjectURL(downloadUrl);
       toast.success(`${reportHandler.label} report downloaded successfully!`);
     } catch (err) {
+      reportActive = false;
       if (pollTimer) clearInterval(pollTimer);
       clearInterval(elapsedTimer);
       setReportProgress(0);
@@ -914,6 +955,7 @@ const UploadDataPage = () => {
       setReportError(message);
       toast.error(message);
     } finally {
+      reportActive = false;
       if (pollTimer) clearInterval(pollTimer);
       clearInterval(elapsedTimer);
       setReportLoading(false);
@@ -936,20 +978,23 @@ const UploadDataPage = () => {
   // ------------------ UPLOAD HISTORY FETCH ------------------
   const fetchUploadedFiles = useCallback(async ({ showLoader = true, showError = true } = {}) => {
     if (activeTab !== "session") {
-      setUploadedFiles([]);
       setHistoryLoading(false);
       return;
     }
+    if (historyRequestRef.current) return;
+    historyRequestRef.current = true;
     if (showLoader) setHistoryLoading(true);
+    setHistoryError("");
     try {
       const response = await excelApi.getUploadedFiles(1);
       setUploadedFiles(normalizeHistoryItems(response?.Data ?? response));
     } catch {
-      setUploadedFiles([]);
+      setHistoryError("Could not refresh upload history. Showing the last saved results.");
       if (showError) {
         toast.error("Failed to fetch uploaded files.");
       }
     } finally {
+      historyRequestRef.current = false;
       if (showLoader) setHistoryLoading(false);
     }
   }, [activeTab]);
@@ -1098,11 +1143,11 @@ const UploadDataPage = () => {
           const uploadedBytes = status?.loadedBytes ?? (progressPercent >= 100 ? file.size : 0);
           const totalBytes = status?.totalBytes ?? file.size;
           return (
-            <div key={i} className="flex flex-col gap-1 bg-gray-500 rounded px-3 py-2">
-              <div className="flex items-center justify-between">
-                <div className="flex flex-wrap items-center gap-2">
+            <div key={type === "session" ? fileStatusKey(file) : getReportFileKey(file)} className="flex min-w-0 flex-col gap-1 rounded bg-gray-500 px-3 py-2">
+              <div className="flex min-w-0 items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <File className="h-5 w-5 text-white" />
-                  <span>{file.name}</span>
+                  <span className="min-w-0 break-all" title={file.name}>{file.name}</span>
                   <span className="text-xs text-blue-200">{(file.size / 1024 / 1024).toFixed(2)} MB</span>
                   {statusMeta && (
                     <span className={`text-xs font-medium rounded px-2 py-0.5 ${statusMeta.className}`}>
@@ -1175,7 +1220,7 @@ const UploadDataPage = () => {
   const renderFileInput = (getRootProps, getInputProps, isActive, files, type, label) => (
     <div
       {...getRootProps()}
-      className={`rounded-lg border-2 border-dashed p-5 text-center transition-colors sm:p-8 ${
+      className={`rounded-lg border-2 border-dashed p-4 text-center transition-colors sm:p-5 ${
         isActive ? "border-gray-800 bg-blue-200" : "border-white bg-gray-400"
       }`}
     >
@@ -1668,10 +1713,22 @@ const UploadDataPage = () => {
         )}
 
         {/* ---------- Upload History ---------- */}
-        {activeTab === "session" && <div className="mt-10">
-          <h2 className="text-xl font-semibold mb-4">
-            Upload History for '{activeTab}'
-          </h2>
+        {activeTab === "session" && <div className="mt-8">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">Upload History</h2>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => fetchUploadedFiles({ showLoader: true, showError: true })}
+              disabled={historyLoading}
+              className="bg-white text-gray-700 hover:bg-blue-200"
+            >
+              <RefreshCw className={`mr-2 h-4 w-4 ${historyLoading ? "animate-spin" : ""}`} />
+              Refresh
+            </Button>
+          </div>
+          {historyError && <p className="mb-2 text-sm text-yellow-200" role="status">{historyError}</p>}
           <div className="overflow-x-auto rounded-lg border bg-gray-500">
             <Table className="min-w-[760px]">
               <TableHeader>
@@ -1685,7 +1742,7 @@ const UploadDataPage = () => {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {historyLoading ? (
+                {historyLoading && uploadedFiles.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={6} className="text-center">
                       <Spinner />
@@ -1702,8 +1759,8 @@ const UploadDataPage = () => {
                           : "text-red-200";
 
                     return (
-                      <TableRow key={`${file.id}-${index}`}>
-                        <TableCell className="max-w-[220px] whitespace-normal break-words">{file.file_name}</TableCell>
+                      <TableRow key={file.id ?? `${file.file_name}-${file.uploaded_on ?? index}`}>
+                        <TableCell className="max-w-[220px] whitespace-normal break-all" title={file.file_name}>{file.file_name}</TableCell>
                         <TableCell className="max-w-[180px] whitespace-normal break-words">{file.uploaded_by}</TableCell>
                         <TableCell className="whitespace-nowrap">{formatSessionCell(file.session_id)}</TableCell>
                         <TableCell className="whitespace-nowrap">

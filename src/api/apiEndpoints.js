@@ -2559,6 +2559,7 @@ export const excelApi = {
     try {
       return await api.post("/ExcelUpload/UploadExcelFile", formData, {
         timeout: 7200000,
+        dedupe: false,
         onUploadProgress:
           onUploadProgress ||
           ((progressEvent) => {
