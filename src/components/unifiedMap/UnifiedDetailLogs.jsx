@@ -57,6 +57,7 @@ import { getMetricLabelsForLocations, getTechnologyDisplayLog } from "@/utils/te
 import { adminApi, homeApi, reportApi, newPdfReportApi } from "@/api/apiEndpoints";
 import ReportProgressToast from "./ReportProgressToast";
 import { useAuth } from "@/hooks/useAuth";
+import { getUserCountryCode, getUserProjectRegion } from "@/utils/projectRegion";
 
 const OverviewTab = lazy(() =>
   import("./tabs/OverviewTab").then((module) => ({
@@ -1373,6 +1374,7 @@ function UnifiedDetailLogs({
   onHighlightLogs,
   selectedMetric,
   siteData = [],
+  pdfSiteNamesAvailable = false,
   siteToggle,
   enableSiteToggle,
   showSiteMarkers = true,
@@ -1449,10 +1451,20 @@ function UnifiedDetailLogs({
   const isGeneratingReportRef = useRef(false);
   const [isPdfOptionsDialogOpen, setIsPdfOptionsDialogOpen] = useState(false);
   const [pdfReportType, setPdfReportType] = useState("combined"); // "combined" | "per_technology"
+  const [includePdfSiteNames, setIncludePdfSiteNames] = useState(false);
   const [pdfMapViewType, setPdfMapViewType] = useState("raw"); // "grid" | "raw" -- only meaningful when the project has a polygon (canEnableGridView)
   const [pdfAggregation, setPdfAggregation] = useState("median"); // "max" | "mean" | "min" | "median" -- how samples in a grid cell collapse to one value (Grid view only)
   const [selectedPdfTechnologies, setSelectedPdfTechnologies] = useState([]);
   const { openSettings: openSettingsDialog } = useSettingsDialog();
+  const { user, refreshUser } = useAuth();
+  const reportCountryCode = getUserCountryCode(user);
+  const reportRegion = getUserProjectRegion(user);
+  const hasPdfSiteNames = pdfSiteNamesAvailable === true;
+  const pdfOptionsLoading = pdfSiteNamesAvailable === null;
+
+  useEffect(() => {
+    setIncludePdfSiteNames(false);
+  }, [projectId, reportCountryCode]);
 
   // Mirror the log Technology dropdown in UnifiedMapSidebar, including
   // selected values that may no longer be in the current available set.
@@ -1464,6 +1476,7 @@ function UnifiedDetailLogs({
   [availableTechnologies, dataFilters?.technologies]);
 
   const openPdfOptionsDialog = () => {
+    setIncludePdfSiteNames(false);
     setSelectedPdfTechnologies(availableReportTechnologies);
     setPdfMapViewType(canEnableGridView ? "grid" : "raw");
     setPdfAggregation("median");
@@ -1476,7 +1489,6 @@ function UnifiedDetailLogs({
     );
   };
 
-  const { user, refreshUser } = useAuth();
   useEffect(() => {
     refreshUser?.();
   }, [refreshUser]);
@@ -2043,11 +2055,7 @@ function UnifiedDetailLogs({
     }
 
     const isPerTechnology = pdfReportType === "per_technology";
-    // "Combined" keeps calling the existing, unchanged production report
-    // (tools/report_engine) exactly as before. "Per Technology" calls the
-    // new tools/New_pdf_report module -- same generate/status/download
-    // shape (newPdfReportApi mirrors reportApi), separate report_id/output
-    // namespace on the backend so the two never collide.
+    // Both report types share the job API shape and have separate endpoints.
     const apiClient = isPerTechnology ? newPdfReportApi : reportApi;
 
     const REPORT_POLL_INTERVAL_MS = 2000;
@@ -2062,19 +2070,11 @@ function UnifiedDetailLogs({
     const toastId = toast.loading("Processing report request...");
 
     try {
-      const userCountryCode = String(user?.country_code || user?.countryCode || "").trim().toUpperCase();
-      const reportRegion =
-        userCountryCode === "TW" ? "taiwan" :
-        userCountryCode === "IN" ? "india" :
-        "";
-
       const genResponse = await apiClient.generateReport({
         project_id: projectId,
         user_id: user.id,
-        ...(userCountryCode ? { country_code: userCountryCode, countryCode: userCountryCode } : {}),
+        ...(reportCountryCode ? { country_code: reportCountryCode, countryCode: reportCountryCode } : {}),
         ...(reportRegion ? { region: reportRegion } : {}),
-        // Only the new "Per Technology" module reads these -- the old
-        // Combined report doesn't accept them and stays exactly as it was.
         ...(isPerTechnology ? {
           technologies: [...new Set(selectedPdfTechnologies.flatMap((technology) =>
             reportTechnologyRawValues[technology]?.length
@@ -2083,7 +2083,7 @@ function UnifiedDetailLogs({
           ))],
           map_view_type: pdfMapViewType,
           ...(canEnableGridView && pdfMapViewType === "grid" ? { aggregation: pdfAggregation } : {}),
-        } : {}),
+        } : { include_site_names: hasPdfSiteNames && includePdfSiteNames }),
       });
 
       const reportId = genResponse?.report_id;
@@ -2334,7 +2334,13 @@ function UnifiedDetailLogs({
                 </DialogDescription>
               </DialogHeader>
 
-              <div className="space-y-5 py-2">
+              {pdfOptionsLoading && (
+                <div role="status" className="flex items-center gap-2 py-3 text-sm text-slate-300">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  Loading report options…
+                </div>
+              )}
+              <div className="space-y-5 py-2" hidden={pdfOptionsLoading}>
                 <div>
                   <div className="mb-2 flex items-center justify-between">
                     <p className="text-sm font-medium text-slate-200">Report Type</p>
@@ -2373,6 +2379,18 @@ function UnifiedDetailLogs({
                     })}
                   </div>
                 </div>
+
+                {pdfReportType === "combined" && hasPdfSiteNames && (
+                  <label htmlFor="pdf-include-site-names" className="flex cursor-pointer items-center gap-3 text-sm text-slate-200">
+                    <Checkbox
+                      id="pdf-include-site-names"
+                      checked={includePdfSiteNames}
+                      onCheckedChange={(checked) => setIncludePdfSiteNames(checked === true)}
+                      disabled={isGeneratingReport}
+                    />
+                    Include site names on maps
+                  </label>
+                )}
 
                 {pdfReportType === "per_technology" && (
                   <>
@@ -2480,7 +2498,7 @@ function UnifiedDetailLogs({
                   type="button"
                   onClick={handleGenerateReport}
                   disabled={
-                    isGeneratingReport ||
+                    isGeneratingReport || pdfOptionsLoading ||
                     (pdfReportType === "per_technology" && selectedPdfTechnologies.length === 0)
                   }
                   className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-medium text-white transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60"

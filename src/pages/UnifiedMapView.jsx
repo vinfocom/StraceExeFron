@@ -14,7 +14,7 @@ import { useSearchParams, useNavigate, useLocation } from "react-router-dom";
 import { useJsApiLoader, Polygon, Polyline } from "@react-google-maps/api";
 import { toast } from "react-toastify";
 
-import { l3EventApi, mapViewApi, gridAnalyticsApi, sitePredictionApi } from "../api/apiEndpoints";
+import { l3EventApi, mapViewApi, gridAnalyticsApi, sitePredictionApi, reportApi } from "../api/apiEndpoints";
 import {
   areMapSessionIdsEqual,
   createSessionSaveCoordinator,
@@ -58,7 +58,8 @@ import {
 import { useSiteData } from "@/hooks/useSiteData";
 import { useProjectSetupStatus } from "@/hooks/useProjectSetupStatus";
 import { useAuth } from "@/hooks/useAuth";
-import { getUserProjectRegion } from "@/utils/projectRegion";
+import { getUserCountryCode, getUserProjectRegion } from "@/utils/projectRegion";
+import { FEATURE_KEYS, hasFeatureAccess } from "@/utils/featureAccess";
 import { useNeighborCollisions } from "@/hooks/useNeighborCollisions";
 import { useLtePrediction } from "@/hooks/useLtePrediction";
 import useColorForLog from "@/hooks/useColorForLog";
@@ -2069,6 +2070,31 @@ const UnifiedMapView = () => {
   // While the project's creation-time setup is still running in the backend, clutter and
   // building data are incomplete: the switches are locked until that part is finished.
   const { user: setupStatusUser } = useAuth();
+  const [pdfSiteNames, setPdfSiteNames] = useState(null);
+  const [pdfSiteRevision, setPdfSiteRevision] = useState(0);
+  const reportCountry = getUserCountryCode(setupStatusUser);
+  const reportRegion = getUserProjectRegion(setupStatusUser);
+  const canCheckPdfSiteNames = hasOpenProject && hasFeatureAccess(setupStatusUser, FEATURE_KEYS.REPORT_GENERATION, false);
+  const pdfSiteRequestKey = `${setupStatusUser?.id}:${reportCountry}:${projectId}:${pdfSiteRevision}`;
+  const pdfSiteNamesAvailable = canCheckPdfSiteNames
+    ? pdfSiteNames?.key === pdfSiteRequestKey ? pdfSiteNames.available : null
+    : false;
+
+  useEffect(() => {
+    if (!canCheckPdfSiteNames) return;
+    const controller = new AbortController();
+    const setAvailability = (available) => {
+      if (!controller.signal.aborted) setPdfSiteNames({ key: pdfSiteRequestKey, available });
+    };
+    reportApi.getSiteNameAvailability({
+      project_id: projectId,
+      ...(reportCountry ? { country_code: reportCountry } : {}),
+      ...(reportRegion ? { region: reportRegion } : {}),
+    }, controller.signal).then((result) => setAvailability(result?.has_site_names === true))
+      .catch(() => setAvailability(false));
+    return () => controller.abort();
+  }, [canCheckPdfSiteNames, pdfSiteRequestKey, projectId, reportCountry, reportRegion]);
+
   const projectSetup = useProjectSetupStatus(hasOpenProject ? projectId : null, getUserProjectRegion(setupStatusUser));
   const clutterSetupLocked = projectSetup.running && !projectSetup.clutterReady;
   const buildingsSetupLocked = projectSetup.running && (!projectSetup.buildingsReady || !projectSetup.clutterReady);
@@ -7464,6 +7490,7 @@ const UnifiedMapView = () => {
 
   const reloadData = useCallback(() => {
     refetchColors();
+    setPdfSiteRevision((revision) => revision + 1);
     if (enableSiteToggle && typeof refetchSites === "function") refetchSites();
     if (enableDataToggle && dataToggle === "sample") refetchSample();
     if (
@@ -8120,6 +8147,7 @@ const UnifiedMapView = () => {
           }
         >
           <UnifiedDetailLogs
+            pdfSiteNamesAvailable={pdfSiteNamesAvailable}
             locations={deferredAnalyticsPanelLocations}
             allFilteredLocations={deferredAnalyticsPanelFilteredLocations}
             rawLocations={deferredRawAnalyticsLocations}
@@ -8933,7 +8961,10 @@ const UnifiedMapView = () => {
         onOpenChange={setShowAddSiteDialog}
         projectId={projectId}
         pickedLatLng={pickedLatLng}
-        onSuccess={() => refetchSites(true)}
+        onSuccess={() => {
+          refetchSites(true);
+          setPdfSiteRevision((revision) => revision + 1);
+        }}
         availableBands={combinedBands}
         availablePcis={combinedPcis}
         siteData={siteData}

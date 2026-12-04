@@ -1322,6 +1322,8 @@ export const predictionApi = {
 };
 
 export const reportApi = {
+  getSiteNameAvailability: (params, signal) =>
+    pythonApi.get("/api/report/site-names", { params, signal, timeout: 15000 }),
   generateReport: (payload) =>
     pythonApi.post("/api/report/generate", payload, { timeout: 600000 }),
   getReportStatus: (reportId) =>
