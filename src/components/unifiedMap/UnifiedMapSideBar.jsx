@@ -45,6 +45,10 @@ import { DEBUG_L3 } from "@/utils/l3Debug";
 import { canonicalNetworkLogField, canonicalNetworkLogFields } from "@/utils/networkLogExtraFields.js";
 import SwapSectorPanel from "./SwapSectorPanel";
 
+// Swap Sector is disabled for now: the section is hidden from the sidebar.
+// Set to true to bring it back.
+const SHOW_SWAP_SECTOR = false;
+
 const LTE_RECOMMENDATION_OPTIMIZED_DEFAULTS = Object.freeze({
   operator: "all",
   radiusMeters: 500,
@@ -1836,6 +1840,33 @@ const UnifiedMapSidebar = ({
     if (normalizedVersion === "delta") return "delta";
     return "original";
   }, [storedGridVersion]);
+  // Technologies offered for the prediction grid come from the project itself:
+  // its sites (what the prediction covers), the technologies present in the
+  // loaded grid rows, the log filters, and whatever is already selected.
+  // 4G/5G are only a fallback for a project that has none of these yet.
+  const predictionGridTechnologyOptions = useMemo(() => {
+    const families = new Set();
+    const add = (value) => {
+      const family = getTechnologyFamily(value);
+      if (!family || family === "ALL" || family === "UNKNOWN" || family === "NULL") return;
+      families.add(family);
+    };
+    (siteFilterOptions?.technologies || []).forEach(add);
+    (Array.isArray(deltaGridApiState?.grids) ? deltaGridApiState.grids : []).forEach((row) =>
+      add(row?.technology ?? row?.Technology),
+    );
+    (dataFilters?.technologies || []).forEach(add);
+    String(storedGridTechnology || "")
+      .split(",")
+      .forEach(add);
+    if (families.size === 0) ["4G", "5G"].forEach(add);
+    return [
+      { value: "all", label: "All Technologies" },
+      ...[...families]
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }))
+        .map((technology) => ({ value: technology, label: technology })),
+    ];
+  }, [siteFilterOptions?.technologies, deltaGridApiState?.grids, dataFilters?.technologies, storedGridTechnology]);
   const handleStoredGridLayerModeChange = useCallback(
     (nextLayerMode) => {
       const aggregateMode = storedGridAggregateMode || "max";
@@ -2062,6 +2093,13 @@ const UnifiedMapSidebar = ({
     stopPciOptimizationMonitoring,
   ]);
 
+  // Tells the map that new prediction results are stored, so it drops any
+  // cached grid and reloads scenarios (see "map:predictionCompleted").
+  const notifyPredictionCompleted = (kind) => {
+    if (typeof window === "undefined") return;
+    window.dispatchEvent(new CustomEvent("map:predictionCompleted", { detail: { kind } }));
+  };
+
   const pollLtePredictionStatus = useCallback(async () => {
     const jobId = ltePredictionJobIdRef.current;
     const toastId = ltePredictionToastIdRef.current;
@@ -2086,7 +2124,7 @@ const UnifiedMapSidebar = ({
         const insertedRows = Number(statusResponse?.inserted);
         const suffix = Number.isFinite(insertedRows) ? ` (${insertedRows} rows)` : "";
         toast.update(toastId, {
-          render: `LTE prediction completed${suffix}.`,
+          render: `Prediction completed${suffix}.`,
           type: "success",
           isLoading: false,
           autoClose: 5000,
@@ -2094,6 +2132,7 @@ const UnifiedMapSidebar = ({
           draggable: true,
         });
         ltePredictionToastIdRef.current = null;
+        notifyPredictionCompleted("baseline");
         return;
       }
 
@@ -2103,7 +2142,7 @@ const UnifiedMapSidebar = ({
         const errorMessage =
           statusResponse?.error || "Prediction failed in Python service.";
         toast.update(toastId, {
-          render: `LTE prediction failed: ${errorMessage}`,
+          render: `Prediction failed: ${errorMessage}`,
           type: "error",
           isLoading: false,
           autoClose: 7000,
@@ -2116,8 +2155,8 @@ const UnifiedMapSidebar = ({
 
       const statusLabel = status ? status.toUpperCase() : "RUNNING";
       const liveMessage = progressText
-        ? `LTE prediction ${statusLabel}: ${progressText}`
-        : `LTE prediction ${statusLabel}...`;
+        ? `Prediction ${statusLabel}: ${progressText}`
+        : `Prediction ${statusLabel}...`;
 
       toast.update(toastId, {
         render: liveMessage,
@@ -2170,7 +2209,7 @@ const UnifiedMapSidebar = ({
         ].filter(Boolean);
         const suffix = details.length > 0 ? ` (${details.join(", ")})` : "";
         toast.update(toastId, {
-          render: `LTE prediction optimized completed${suffix}.`,
+          render: `Optimized prediction completed${suffix}.`,
           type: "success",
           isLoading: false,
           autoClose: 5000,
@@ -2178,6 +2217,7 @@ const UnifiedMapSidebar = ({
           draggable: true,
         });
         lteOptimisedPredictionToastIdRef.current = null;
+        notifyPredictionCompleted("optimized");
         return;
       }
 
@@ -2187,7 +2227,7 @@ const UnifiedMapSidebar = ({
         const errorMessage =
           statusResponse?.error || "Optimized prediction failed in Python service.";
         toast.update(toastId, {
-          render: `LTE prediction optimized failed: ${errorMessage}`,
+          render: `Optimized prediction failed: ${errorMessage}`,
           type: "error",
           isLoading: false,
           autoClose: 7000,
@@ -2200,8 +2240,8 @@ const UnifiedMapSidebar = ({
 
       const statusLabel = status ? status.toUpperCase() : "RUNNING";
       const liveMessage = progressText
-        ? `LTE prediction optimized ${statusLabel}: ${progressText}`
-        : `LTE prediction optimized ${statusLabel}...`;
+        ? `Optimized prediction ${statusLabel}: ${progressText}`
+        : `Optimized prediction ${statusLabel}...`;
 
       toast.update(toastId, {
         render: liveMessage,
@@ -2225,12 +2265,12 @@ const UnifiedMapSidebar = ({
 
       const numericProjectId = Number(projectId);
       if (!Number.isFinite(numericProjectId) || numericProjectId <= 0) {
-        toast.error("Please select a valid project before running LTE prediction optimized.");
+        toast.error("Please select a valid project before running optimized prediction.");
         return;
       }
 
       if (isRunningLteOptimisedPrediction) {
-        toast.info("LTE prediction optimized is already running.");
+        toast.info("Optimized prediction is already running.");
         return;
       }
 
@@ -2243,7 +2283,7 @@ const UnifiedMapSidebar = ({
 
       setIsRunningLteOptimisedPrediction(true);
       stopLteOptimisedPredictionMonitoring(true);
-      const loadingToastId = toast.loading("Starting LTE prediction optimized from recommendation...", {
+      const loadingToastId = toast.loading("Starting optimized prediction from recommendation...", {
         autoClose: false,
         closeOnClick: false,
         draggable: false,
@@ -2271,7 +2311,7 @@ const UnifiedMapSidebar = ({
         if (!jobId) {
           setIsRunningLteOptimisedPrediction(false);
           toast.update(loadingToastId, {
-            render: "LTE prediction optimized started, but no job id was returned.",
+            render: "Optimized prediction started, but no job id was returned.",
             type: "warning",
             isLoading: false,
             autoClose: 6000,
@@ -2284,7 +2324,7 @@ const UnifiedMapSidebar = ({
 
         lteOptimisedPredictionJobIdRef.current = jobId;
         toast.update(loadingToastId, {
-          render: `LTE prediction optimized running. Job: ${jobId}. Monitoring progress...`,
+          render: `Optimized prediction running. Job: ${jobId}. Monitoring progress...`,
           isLoading: true,
           autoClose: false,
           closeOnClick: false,
@@ -2297,7 +2337,7 @@ const UnifiedMapSidebar = ({
         }, 3000);
       } catch (error) {
         setIsRunningLteOptimisedPrediction(false);
-        const failureMessage = error?.message || "Failed to start LTE prediction optimized.";
+        const failureMessage = error?.message || "Failed to start optimized prediction.";
         if (lteOptimisedPredictionToastIdRef.current) {
           toast.update(lteOptimisedPredictionToastIdRef.current, {
             render: failureMessage,
@@ -2602,7 +2642,7 @@ const UnifiedMapSidebar = ({
             Number(lteTiltRecommendationRadiusMeters) ||
             LTE_RECOMMENDATION_OPTIMIZED_DEFAULTS.radiusMeters;
           if (!Number.isFinite(parsedRadius) || parsedRadius <= 0) {
-            toast.error("LTE prediction optimized radius must be a positive number.");
+            toast.error("Optimized prediction radius must be a positive number.");
             return;
           }
 
@@ -2610,7 +2650,7 @@ const UnifiedMapSidebar = ({
             Number(lteTiltRecommendationGridResolutionMeters) ||
             LTE_RECOMMENDATION_OPTIMIZED_DEFAULTS.gridResolutionMeters;
           if (!Number.isFinite(parsedGrid) || parsedGrid <= 0) {
-            toast.error("LTE prediction optimized grid resolution must be a positive number.");
+            toast.error("Optimized prediction grid resolution must be a positive number.");
             return;
           }
 
@@ -2625,7 +2665,7 @@ const UnifiedMapSidebar = ({
         actionToastId = toast.info(
           <div className="space-y-2">
             <div>
-              LTE tilt recommendation is saved. Run LTE prediction optimized now?
+              LTE tilt recommendation is saved. Run optimized prediction now?
             </div>
             <div className="flex gap-2">
               <button
@@ -2797,18 +2837,18 @@ const UnifiedMapSidebar = ({
       .filter((value) => Number.isFinite(value) && value > 0);
 
     if (!Number.isFinite(numericProjectId) || numericProjectId <= 0) {
-      toast.error("Please select a valid project before running LTE prediction.");
+      toast.error("Please select a valid project before running prediction.");
       return;
     }
 
     if (validSessionIds.length === 0) {
-      toast.error("Please select at least one session before running LTE prediction.");
+      toast.error("Please select at least one session before running prediction.");
       return;
     }
 
     setIsRunningLtePrediction(true);
     stopLtePredictionMonitoring(true);
-    const loadingToastId = toast.loading("Starting LTE prediction...", {
+    const loadingToastId = toast.loading("Starting prediction...", {
       autoClose: false,
       closeOnClick: false,
       draggable: false,
@@ -2846,7 +2886,7 @@ const UnifiedMapSidebar = ({
       if (!jobId) {
         setIsRunningLtePrediction(false);
         toast.update(loadingToastId, {
-          render: "LTE prediction started, but no job id was returned.",
+          render: "Prediction started, but no job id was returned.",
           type: "warning",
           isLoading: false,
           autoClose: 6000,
@@ -2863,7 +2903,7 @@ const UnifiedMapSidebar = ({
         response,
       });
       toast.update(loadingToastId, {
-        render: `LTE prediction queued. Job: ${jobId}. Monitoring progress...`,
+        render: `Prediction queued. Job: ${jobId}. Monitoring progress...`,
         isLoading: true,
         autoClose: false,
         closeOnClick: false,
@@ -2876,7 +2916,7 @@ const UnifiedMapSidebar = ({
       }, 6000);
     } catch (error) {
       setIsRunningLtePrediction(false);
-      const failureMessage = error?.message || "Failed to start LTE prediction.";
+      const failureMessage = error?.message || "Failed to start prediction.";
       if (ltePredictionToastIdRef.current) {
         toast.update(ltePredictionToastIdRef.current, {
           render: failureMessage,
@@ -4596,7 +4636,7 @@ const UnifiedMapSidebar = ({
                       {isBaselineCellMode && canRunPrediction && (
                         <div className="pt-1 bg-slate-900/40 rounded-lg p-2 space-y-2">
                           <Label className="text-xs font-semibold text-blue-400 flex items-center gap-1">
-                            <Radio className="w-3 h-3" /> Baseline LTE Prediction
+                            <Radio className="w-3 h-3" /> Baseline Prediction
                           </Label>
 
                           <SelectRow
@@ -4686,7 +4726,7 @@ const UnifiedMapSidebar = ({
                             onClick={handleRunLtePrediction}
                             disabled={ltePredictionButtonDisabled}
                             className="w-full h-8 text-xs font-semibold"
-                            title={!canRunPrediction ? "Disabled by license" : "Run LTE Prediction"}
+                            title={!canRunPrediction ? "Disabled by license" : "Run Prediction"}
                           >
                             {isRunningLtePrediction ? (
                               <span className="inline-flex items-center gap-2">
@@ -4694,7 +4734,7 @@ const UnifiedMapSidebar = ({
                                 Running...
                               </span>
                             ) : (
-                              "Run LTE Prediction"
+                              "Run Prediction"
                             )}
                           </Button>
                         </div>
@@ -4703,10 +4743,10 @@ const UnifiedMapSidebar = ({
                       {isOptimizedCellMode && canRunPrediction && (
                         <div className="pt-1 bg-slate-900/40 rounded-lg p-2 space-y-2">
                           <Label className="text-xs font-semibold text-emerald-400 flex items-center gap-1">
-                            <Radio className="w-3 h-3" /> Optimized LTE Prediction
+                            <Radio className="w-3 h-3" /> Optimized Prediction
                           </Label>
                           <p className="text-[10px] text-slate-400">
-                            Run the LTE optimisation pipeline for this project and store the optimized output in DB.
+                            Run the optimisation pipeline for this project and store the optimized output in DB.
                           </p>
                           <div className="pt-1 bg-slate-800/60 rounded-lg p-2">
                             <div className="flex items-center justify-between text-xs mb-2">
@@ -4977,14 +5017,7 @@ const UnifiedMapSidebar = ({
                     label="Technology"
                     values={storedGridTechnology === "ALL" ? [] : storedGridTechnology.split(",")}
                     onChange={handleStoredGridTechnologyChange}
-                    options={[
-                      { value: "all", label: "All Technologies" },
-                      ...([...new Set([
-                        "4G",
-                        "5G",
-                        ...(dataFilters?.technologies || []),
-                      ].map(getTechnologyFamily))].map((technology) => ({ value: technology, label: technology }))),
-                    ]}
+                    options={predictionGridTechnologyOptions}
                     placeholder="Select technology"
                   />
                 </div>
@@ -5139,6 +5172,7 @@ const UnifiedMapSidebar = ({
               )}
             </CollapsibleSection>
 
+              {SHOW_SWAP_SECTOR && (
               <CollapsibleSection
               title="Swap Sector"
               icon={ArrowLeftRight}>
@@ -5153,6 +5187,7 @@ const UnifiedMapSidebar = ({
                   />
                 )}
               </CollapsibleSection>
+              )}
           
 
           {activeSidebarTab === "optimisation" && (

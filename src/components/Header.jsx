@@ -13,7 +13,10 @@ const PAGE_TITLES = {
   '/settings': 'Settings',
   '/drivetestsessions': 'Manage Drive Test Sessions',
   '/drive-test-sessions': 'Manage Drive Test Sessions',
-  '/viewprojects': 'Existing Projects',
+  '/viewprojects': 'View Projects',
+  // The route is /viewProject (singular). Without this entry the fallback
+  // below turned the path into "Viewproject", with no space.
+  '/viewproject': 'View Projects',
   '/projects': 'Create Project',
   '/manageuser': 'Manage Users',
   '/companylicenses': 'Company Licenses',

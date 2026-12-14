@@ -1037,7 +1037,7 @@ const LtePredictionLocationLayer = ({
       }}
     >
       <div className="font-semibold">
-        {isHoveredGrid || isHoveredMlGrid ? "LTE Prediction Grid" : "LTE Prediction"}
+        {isHoveredGrid || isHoveredMlGrid ? "Prediction Grid" : "Prediction"}
       </div>
       <div>Metric: {hoveredMetricLabel}</div>
 

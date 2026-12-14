@@ -30,6 +30,7 @@ export const useProjectBuildingClutterTiles = (
   projectId,
   enabled,
   buildingPolygonId = null,
+  reloadKey = 0,
 ) => {
   const [state, setState] = useState(emptyState);
   const projectIdProvided = projectId != null && String(projectId).trim() !== "";
@@ -123,6 +124,8 @@ export const useProjectBuildingClutterTiles = (
   }, [
     buildingIdProvided,
     enabled,
+    // Bumped after clutter is (re)built, to load the new tiles.
+    reloadKey,
     numericBuildingPolygonId,
     numericProjectId,
     projectIdProvided,

@@ -1,6 +1,7 @@
 // components/project/ProjectForm.jsx
 import React, { useState, useEffect, useRef } from "react";
 import { toast } from "react-toastify";
+import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -272,6 +273,40 @@ const GridSizeInput = ({
   );
 };
 
+const ClutterOption = ({ enabled, setEnabled, disabled }) => (
+  <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg">
+    <div className="flex items-center gap-2.5">
+      <input
+        type="checkbox"
+        id="run-clutter"
+        checked={enabled}
+        onChange={(e) => setEnabled(e.target.checked)}
+        disabled={disabled}
+        className="h-4 w-4 text-amber-600 rounded border-gray-300 focus:ring-amber-500"
+      />
+      <Label htmlFor="run-clutter" className="text-sm font-semibold text-amber-900 cursor-pointer">
+        Run clutter processing
+      </Label>
+    </div>
+    <p className="text-xs text-amber-800 mt-1.5 ml-6">
+      Classifies the project area into clutter types (urban, open, water...). Turn it off to
+      create the project faster; it can be run later from the map.
+    </p>
+  </div>
+);
+
+// Shown when creation finishes, so the new project can be opened straight away.
+const OpenProjectToast = ({ projectName, onOpen }) => (
+  <div className="flex items-center justify-between gap-3">
+    <span className="text-sm">
+      Project <span className="font-semibold">{projectName}</span> is ready.
+    </span>
+    <Button type="button" size="sm" className="h-7 text-xs shrink-0" onClick={onOpen}>
+      Open project
+    </Button>
+  </div>
+);
+
 const PredictionOptions = ({
   enabled,
   setEnabled,
@@ -421,7 +456,9 @@ export const ProjectForm = ({
   const [siteValidationMessage, setSiteValidationMessage] = useState("");
   const [isValidatingSiteFile, setIsValidatingSiteFile] = useState(false);
 
+  const navigate = useNavigate();
   const [runPrediction, setRunPrediction] = useState(false);
+  const [runClutter, setRunClutter] = useState(true);
   const [indoorMode, setIndoorMode] = useState("heuristic");
   const [predictionGrid, setPredictionGrid] = useState("22");
 
@@ -570,6 +607,9 @@ export const ProjectForm = ({
     }
 
     setLoading(true);
+    // The form is reset before the "Open project" toast is used, so keep what was submitted.
+    const submittedProjectName = projectName.trim();
+    const submittedSessions = [...selectedSessions];
     let projectId = null;
     let projectData = null;
     let predictionResult = null;
@@ -582,7 +622,7 @@ export const ProjectForm = ({
     const EXTRA_STAGE_SHARE = { site: 4, prediction: 30 };
     const extraStages = [];
     if (siteFile) extraStages.push({ key: "site", label: "Site file" });
-    if (runPrediction && selectedSessions.length > 0) extraStages.push({ key: "prediction", label: "LTE prediction" });
+    if (runPrediction && selectedSessions.length > 0) extraStages.push({ key: "prediction", label: "Prediction" });
     const jobShare = 100 - extraStages.reduce((sum, stage) => sum + EXTRA_STAGE_SHARE[stage.key], 0);
     const setupStartedAt = Date.now();
     let setupToastId = null;
@@ -777,6 +817,7 @@ export const ProjectForm = ({
               grid: parseFloat(gridSize),
               min_samples: DEFAULT_MIN_SAMPLES,
               session_ids: selectedSessions,
+              run_clutter: runClutter,
               ...(userRegion ? { region: userRegion } : {}),
               ...(userCountryCode ? { country_code: userCountryCode } : {}),
             },
@@ -886,8 +927,8 @@ export const ProjectForm = ({
       }
 
       if (runPrediction && selectedSessions.length > 0 && !setupCancelled) {
-        setCurrentStep(`Running LTE prediction (${predictionGrid}m grid)...`);
-        showExtraStage("prediction", "Running LTE prediction");
+        setCurrentStep(`Running prediction (${predictionGrid}m grid)...`);
+        showExtraStage("prediction", "Running prediction");
 
         try {
           const predictionPayload = {
@@ -947,9 +988,38 @@ export const ProjectForm = ({
       setGridSize("100");
       setLogGridSize("20");
       setRunPrediction(false);
+      setRunClutter(true);
       setIndoorMode("heuristic");
       setPredictionGrid("22");
       if (fileInputRef.current) fileInputRef.current.value = null;
+
+      if (!setupCancelled) {
+        const createdName = projectData?.project_name || submittedProjectName;
+        const sessionParam = submittedSessions.join(",");
+        const openToastId = toast.success(
+          <OpenProjectToast
+            projectName={createdName}
+            onOpen={() => {
+              toast.dismiss(openToastId);
+              const params = new URLSearchParams({ project_id: String(projectId), enableL3: "0" });
+              if (sessionParam) params.set("session", sessionParam);
+              navigate(`/unified-map?${params.toString()}`, {
+                state: {
+                  project: {
+                    ...(projectData || {}),
+                    id: projectId,
+                    project_name: createdName,
+                    ref_session_id: sessionParam,
+                  },
+                  source: "cloud",
+                  sessionIds: submittedSessions.map(String),
+                },
+              });
+            }}
+          />,
+          { autoClose: 15000, closeOnClick: false },
+        );
+      }
 
       if (onProjectCreated) {
         onProjectCreated({
@@ -1094,6 +1164,10 @@ export const ProjectForm = ({
               setSelectedSessions={setSelectedSessions}
               disabled={loading}
             />
+          )}
+
+          {selectedPolygonData && (
+            <ClutterOption enabled={runClutter} setEnabled={setRunClutter} disabled={loading} />
           )}
 
           {selectedPolygonData && (

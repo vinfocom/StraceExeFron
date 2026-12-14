@@ -57,6 +57,7 @@ import {
 // Hooks
 import { useSiteData } from "@/hooks/useSiteData";
 import { useProjectSetupStatus } from "@/hooks/useProjectSetupStatus";
+import { runProjectSetupJob } from "@/utils/projectSetupJob";
 import { useAuth } from "@/hooks/useAuth";
 import { getUserCountryCode, getUserProjectRegion } from "@/utils/projectRegion";
 import { FEATURE_KEYS, hasFeatureAccess } from "@/utils/featureAccess";
@@ -2351,6 +2352,10 @@ const UnifiedMapView = () => {
   const [storedGridScenarioId, setStoredGridScenarioId] = useState(null);
   const [storedGridScenarioOptions, setStoredGridScenarioOptions] = useState([]);
   const [storedGridTechnology, setStoredGridTechnology] = useState("ALL");
+  // Bumped when a prediction finishes, so the scenario list is reloaded and
+  // the newest scenario is picked without refreshing the project.
+  const [storedGridScenarioRefreshKey, setStoredGridScenarioRefreshKey] = useState(0);
+  const preferNewestStoredGridScenarioRef = useRef(false);
   const handleUnifiedTechnologyChange = useCallback((nextTechnology) => {
     const values = Array.isArray(nextTechnology)
       ? nextTechnology
@@ -3174,12 +3179,15 @@ const UnifiedMapView = () => {
     refetch: refetchPolygons,
   } = useProjectPolygons(projectId, shouldLoadProjectPolygons, polygonSource);
 
+  // Bumped after clutter processing finishes from the map, to load the new tiles.
+  const [clutterReloadKey, setClutterReloadKey] = useState(0);
+  const [clutterJobRunning, setClutterJobRunning] = useState(false);
   const {
     tiles: clutterTiles,
     loading: clutterTileLoading,
     error: clutterTileError,
     hasMore: clutterTilesHaveMore,
-  } = useProjectBuildingClutterTiles(projectId, clutterTilesEnabled);
+  } = useProjectBuildingClutterTiles(projectId, clutterTilesEnabled, null, clutterReloadKey);
   const {
     features: savedSourceGeometries,
     loading: savedSourceGeometryLoading,
@@ -3216,6 +3224,109 @@ const UnifiedMapView = () => {
     [effectiveProjectPolygons, areaEnabled, areaData],
   );
   const hasFilteringPolygons = rawFilteringPolygons.length > 0;
+
+  // ---- Missing clutter: offer to run clutter processing for this project ----
+  const effectiveProjectPolygonsRef = useRef([]);
+  effectiveProjectPolygonsRef.current = effectiveProjectPolygons;
+  const clutterMissingPromptedRef = useRef(null);
+
+  const handleRunClutterProcessing = useCallback(async () => {
+    const numericProjectId = Number(projectId);
+    if (!Number.isSafeInteger(numericProjectId) || numericProjectId <= 0) return;
+    const boundary = (effectiveProjectPolygonsRef.current || []).find(
+      (poly) => Array.isArray(poly?.paths?.[0]) && poly.paths[0].length >= 3,
+    );
+    const wkt = boundary ? coordinatesToWktPolygon(boundary.paths[0]) : null;
+    if (!wkt) {
+      toast.error("This project has no saved boundary, so clutter cannot be processed.");
+      return;
+    }
+    setClutterJobRunning(true);
+    const toastId = toast.loading("Running clutter processing...");
+    try {
+      const finalStatus = await runProjectSetupJob(
+        {
+          project_id: numericProjectId,
+          WKT: wkt,
+          Name: project?.project_name || boundary?.name || `project_${numericProjectId}`,
+          stages: ["clutter"],
+          ...(reportRegion ? { region: reportRegion } : {}),
+        },
+        (status) => {
+          if (status?.status && status.status !== "processing") return;
+          const percent = Math.round(Number(status?.progress) || 0);
+          toast.update(toastId, {
+            render: `Running clutter processing: ${status?.step_label || "Working"} (${percent}%)`,
+          });
+        },
+      );
+      const clutterStage = (finalStatus?.stages || []).find((stage) => stage.key === "clutter");
+      const ok = finalStatus?.status === "completed" && clutterStage?.state === "done";
+      toast.update(toastId, {
+        render: ok
+          ? "Clutter processing finished. Loading clutter tiles..."
+          : clutterStage?.message || finalStatus?.error || "Clutter processing did not finish.",
+        type: ok ? "success" : "error",
+        isLoading: false,
+        autoClose: 5000,
+      });
+      if (ok) {
+        clutterMissingPromptedRef.current = null;
+        setClutterReloadKey((key) => key + 1);
+      }
+    } catch (error) {
+      toast.update(toastId, {
+        render: error?.message || "Could not start clutter processing.",
+        type: "error",
+        isLoading: false,
+        autoClose: 5000,
+      });
+    } finally {
+      setClutterJobRunning(false);
+    }
+  }, [projectId, project?.project_name, reportRegion]);
+
+  useEffect(() => {
+    // Ask once per project, after the clutter layer has really loaded and
+    // returned no tiles (not while it loads, fails, or setup is still running).
+    if (
+      !clutterTilesEnabled ||
+      clutterTileLoading ||
+      clutterTileError ||
+      clutterJobRunning ||
+      projectSetup.running ||
+      clutterTiles.length > 0
+    ) return;
+    const promptKey = `${projectId}:${clutterReloadKey}`;
+    if (clutterMissingPromptedRef.current === promptKey) return;
+    clutterMissingPromptedRef.current = promptKey;
+    const promptToastId = toast.info(
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-sm">No clutter data for this project.</span>
+        <button
+          type="button"
+          className="shrink-0 rounded bg-blue-600 px-2 py-1 text-xs font-semibold text-white hover:bg-blue-500"
+          onClick={() => {
+            toast.dismiss(promptToastId);
+            void handleRunClutterProcessing();
+          }}
+        >
+          Run clutter processing
+        </button>
+      </div>,
+      { autoClose: 12000, closeOnClick: false },
+    );
+  }, [
+    clutterTilesEnabled,
+    clutterTileLoading,
+    clutterTileError,
+    clutterJobRunning,
+    projectSetup.running,
+    clutterTiles.length,
+    projectId,
+    clutterReloadKey,
+    handleRunClutterProcessing,
+  ]);
   const filteringPolygonChecker = useMemo(
     () =>
       rawFilteringPolygons?.length
@@ -3599,7 +3710,9 @@ const UnifiedMapView = () => {
         message,
         cachedAt: new Date().toISOString(),
       };
-      storedGridAnalyticsCacheRef.current.set(cacheKey, result);
+      // An empty answer usually means the grid has not been computed yet.
+      // Caching it would keep showing "no grid" after the compute finishes.
+      if (gridsCount > 0) storedGridAnalyticsCacheRef.current.set(cacheKey, result);
       applyGridResult(result, { showToast: true });
       return true;
     } catch (error) {
@@ -3650,6 +3763,7 @@ const UnifiedMapView = () => {
   ]);
 
   useEffect(() => {
+    storedGridAnalyticsCacheRef.current.clear();
     setStoredGridScenarioOptions([]);
     setStoredGridScenarioId(null);
   }, [projectId]);
@@ -3698,8 +3812,14 @@ const UnifiedMapView = () => {
 
         if (cancelled) return;
         setStoredGridScenarioOptions(options);
+        const preferNewest = preferNewestStoredGridScenarioRef.current;
+        preferNewestStoredGridScenarioRef.current = false;
         setStoredGridScenarioId((prev) => {
-          if (Number.isFinite(Number(prev)) && options.some((o) => o.scenario_id === Number(prev))) {
+          if (
+            !preferNewest &&
+            Number.isFinite(Number(prev)) &&
+            options.some((o) => o.scenario_id === Number(prev))
+          ) {
             return Number(prev);
           }
           return options.length > 0 ? Math.max(...options.map((option) => option.scenario_id)) : null;
@@ -3714,7 +3834,7 @@ const UnifiedMapView = () => {
     return () => {
       cancelled = true;
     };
-  }, [projectId, storedGridVersion]);
+  }, [projectId, storedGridVersion, storedGridScenarioRefreshKey]);
 
   const handleDeleteStoredGridScenario = useCallback(async (scenarioIdFromRow = null) => {
     const numericProjectId = Number(projectId);
@@ -3927,6 +4047,8 @@ const UnifiedMapView = () => {
         root?.Message ?? root?.message ?? "Grid analytics computed and stored.",
       ).trim();
       const gridVisible = Boolean(showGridAfterCompute) && grids.length > 0;
+      // A new grid was stored: any grid fetched earlier is now stale.
+      storedGridAnalyticsCacheRef.current.clear();
 
       setDeltaGridApiState((prev) => ({
         ...prev,
@@ -4064,6 +4186,36 @@ const UnifiedMapView = () => {
     clearSectorWiseGridData,
     clearStoredGridOverlay,
   ]);
+
+  // A prediction run (baseline or optimized) stores new results. Drop every
+  // cached grid, reload the scenario list, and refetch the grid if it is on,
+  // so the new results show without reopening the project.
+  const gridVisibleRef = useRef(false);
+  gridVisibleRef.current = Boolean(deltaGridApiState?.gridVisible);
+  const refetchVisibleGridRef = useRef(null);
+  refetchVisibleGridRef.current = () =>
+    handleDeltaGridFetchStored({
+      version: storedGridVersion,
+      scenarioId: storedGridScenarioId,
+      technology: storedGridTechnology,
+    });
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handlePredictionCompleted = (event) => {
+      const eventProjectId = Number(event?.detail?.projectId);
+      if (Number.isFinite(eventProjectId) && eventProjectId > 0 && eventProjectId !== Number(projectId)) {
+        return;
+      }
+      storedGridAnalyticsCacheRef.current.clear();
+      if (event?.detail?.kind === "optimized") {
+        preferNewestStoredGridScenarioRef.current = true;
+      }
+      setStoredGridScenarioRefreshKey((key) => key + 1);
+      if (gridVisibleRef.current) void refetchVisibleGridRef.current?.();
+    };
+    window.addEventListener("map:predictionCompleted", handlePredictionCompleted);
+    return () => window.removeEventListener("map:predictionCompleted", handlePredictionCompleted);
+  }, [projectId]);
 
   const storedDeltaGridCells = useMemo(() => {
     if (!Boolean(deltaGridApiState?.gridVisible)) return [];
@@ -4578,7 +4730,7 @@ const UnifiedMapView = () => {
   });
 
 
-  // Effect hooks for distance and IO â€” each with active guards to prevent stale state updates
+  // Effect hooks for distance and IO — each with active guards to prevent stale state updates
   useEffect(() => {
     if (!sessionIds?.length) return;
     let active = true;
@@ -6719,13 +6871,26 @@ const UnifiedMapView = () => {
   });
   const zoomStepControlRef = useRef(null);
 
+  // Lock icon as inline SVG: it does not depend on an emoji font, and cannot be
+  // corrupted by a file-encoding round trip the way the old emoji was.
+  const setZoomLockIcon = (button) => {
+    button.innerHTML =
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+  };
+
   const applyZoomLockControlStyle = useCallback(() => {
     const { rootButton, storeButton, lockButton } = zoomLockControlRef.current;
     if (rootButton) {
       rootButton.style.background = isZoomMemoryArmed ? "#2563eb" : "#ffffff";
       rootButton.style.color = isZoomMemoryArmed ? "#ffffff" : "#1f2937";
       rootButton.style.borderColor = isZoomMemoryArmed ? "#1d4ed8" : "#cbd5e1";
-      rootButton.textContent = isZoomMemoryArmed ? "ON" : "ðŸ”’";
+      if (isZoomMemoryArmed) {
+        rootButton.textContent = "ON";
+      } else {
+        setZoomLockIcon(rootButton);
+      }
     }
     if (storeButton) {
       storeButton.textContent = isZoomMemoryArmed ? "On" : "Set";
@@ -6936,38 +7101,41 @@ const UnifiedMapView = () => {
       lockButton.type = "button";
       lockButton.title = "Zoom Memory";
       lockButton.setAttribute("aria-label", "Zoom Memory");
-      lockButton.textContent = "ðŸ”’";
-      lockButton.style.width = "52px";
-      lockButton.style.height = "52px";
-      lockButton.style.borderRadius = "6px";
-      lockButton.style.border = "1px solid #cbd5e1";
-      lockButton.style.boxShadow = "0 1px 4px rgba(0, 0, 0, 0.3)";
-      lockButton.style.cursor = "pointer";
-      lockButton.style.fontSize = "20px";
-      lockButton.style.display = "flex";
-      lockButton.style.alignItems = "center";
-      lockButton.style.justifyContent = "center";
-      lockButton.style.transition = "all 0.2s ease";
-      lockButton.style.fontWeight = "700";
-      lockButton.style.userSelect = "none";
-      lockButton.style.fontFamily = "Arial, sans-serif";
+      setZoomLockIcon(lockButton);
+      // 40px square with a 2px radius: the same size and look as Google's own
+      // map controls next to it.
+      Object.assign(lockButton.style, {
+        width: "40px",
+        height: "40px",
+        padding: "0",
+        borderRadius: "2px",
+        border: "1px solid #cbd5e1",
+        boxShadow: "0 1px 4px rgba(0, 0, 0, 0.3)",
+        cursor: "pointer",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        transition: "background 0.2s ease, color 0.2s ease",
+        fontFamily: "Roboto, Arial, sans-serif",
+        fontSize: "12px",
+        fontWeight: "700",
+        letterSpacing: "0",
+        userSelect: "none",
+      });
       lockContainer.style.position = "relative";
-      lockContainer.style.width = "52px";
-      lockButton.style.width = "52px";
-      lockButton.style.fontSize = "13px";
-      lockButton.style.letterSpacing = "0";
+      lockContainer.style.width = "40px";
 
       const splitPanel = document.createElement("div");
       splitPanel.style.position = "absolute";
       splitPanel.style.top = "0";
       splitPanel.style.right = "0";
-      splitPanel.style.width = "52px";
-      splitPanel.style.height = "52px";
+      splitPanel.style.width = "40px";
+      splitPanel.style.height = "40px";
       splitPanel.style.display = "none";
       splitPanel.style.flexDirection = "column";
       splitPanel.style.overflow = "hidden";
       splitPanel.style.border = "1px solid #cbd5e1";
-      splitPanel.style.borderRadius = "6px";
+      splitPanel.style.borderRadius = "2px";
       splitPanel.style.boxShadow = "0 1px 4px rgba(0, 0, 0, 0.3)";
       splitPanel.style.background = "#ffffff";
 
@@ -6982,7 +7150,9 @@ const UnifiedMapView = () => {
         button.style.background = "#ffffff";
         button.style.color = "#1f2937";
         button.style.cursor = "pointer";
-        button.style.fontSize = "11px";
+        button.style.fontSize = "10px";
+        button.style.padding = "0";
+        button.style.fontFamily = "Roboto, Arial, sans-serif";
         button.style.letterSpacing = "0";
         button.style.display = "flex";
         button.style.alignItems = "center";
@@ -7130,7 +7300,7 @@ const UnifiedMapView = () => {
 
     // Check whether any drawing has a computed `logs` array (even empty).
     // Geometry-only snapshots have `logs: undefined` (key absent).
-    // Skip updating if this is a geometry-only call â€” the log-enriched update arrives next.
+    // Skip updating if this is a geometry-only call — the log-enriched update arrives next.
     const hasLogsKey = drawings.some((drawing) => Object.prototype.hasOwnProperty.call(drawing, "logs"));
     if (!hasLogsKey) return;
 
@@ -7278,7 +7448,7 @@ const UnifiedMapView = () => {
       const lineLength = getPolylineLengthMeters(getPolylinePath(latestDrawing.geometry));
       if (lineLength > MAX_LINE_LENGTH_METERS) {
         toast.warn(
-          `Line is ${(lineLength / 1000).toFixed(2)} km â€” generating logs for the first 1 km only.`,
+          `Line is ${(lineLength / 1000).toFixed(2)} km — generating logs for the first 1 km only.`,
           { position: "bottom-right", autoClose: 3000 },
         );
       }
@@ -8622,7 +8792,7 @@ const UnifiedMapView = () => {
                 hasMore={clutterTilesHaveMore}
               />
 
-              {/* LTE Prediction Layer â€” renders for prediction mode, LTE grid, or selected sites */}
+              {/* LTE Prediction Layer — renders for prediction mode, LTE grid, or selected sites */}
               {shouldRenderLtePredictionLayer && (
                 <LtePredictionLocationLayer
                   enabled={true}
