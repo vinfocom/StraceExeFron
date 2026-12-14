@@ -185,6 +185,10 @@ const ElectronWindowBar = () => {
           onActionClick={() => setActiveMenu(null)}
           actions={[
             { label: "Import Site", onClick: () => emitUtilityAction("import") },
+            {
+              label: "Import Sites from Project",
+              onClick: () => emitUtilityAction("import-from-project"),
+            },
             { label: "Reload", onClick: () => callWindowApi("reload") },
             
             { label: "Quit", onClick: () => callWindowApi("quit") },
@@ -238,6 +242,11 @@ const ElectronWindowBar = () => {
           onActionClick={() => setActiveMenu(null)}
           actions={[
             { label: "Add Site", onClick: () => emitUtilityAction("add-site") },
+            { label: "Import Site", onClick: () => emitUtilityAction("import") },
+            {
+              label: "Import Sites from Project",
+              onClick: () => emitUtilityAction("import-from-project"),
+            },
             { label: "Hotspot", onClick: () => emitUtilityAction("hotspot") },
             { label: "Opacity", onClick: () => emitUtilityAction("opacity") },
             { label: "Baseline Opacity", onClick: () => emitUtilityAction("stored-grid-opacity") },

@@ -195,6 +195,13 @@ function UnifiedHeader({
   const [selectedFile, setSelectedFile] = useState(null);
   const [activeQuickControl, setActiveQuickControl] = useState(null);
   const [openImportDialog, setOpenImportDialog] = useState(false);
+  // Import Site: "file" = upload CSV/XLSX, "project" = copy from another project.
+  const [importMode, setImportMode] = useState("file");
+  const [sourceProjects, setSourceProjects] = useState([]);
+  const [sourceProjectsLoading, setSourceProjectsLoading] = useState(false);
+  const [sourceProjectId, setSourceProjectId] = useState("");
+  const [replaceExistingSites, setReplaceExistingSites] = useState(false);
+  const [isCopyingSites, setIsCopyingSites] = useState(false);
   const [siteValidationMessage, setSiteValidationMessage] = useState("");
   const [isValidatingSiteFile, setIsValidatingSiteFile] = useState(false);
   const [mapZoomLocked, setMapZoomLockedState] = useState(
@@ -242,6 +249,90 @@ function UnifiedHeader({
     }
   };
 
+  const notifySitesChanged = () => {
+    window.dispatchEvent(
+      new CustomEvent("map:sitesChanged", { detail: { projectId: Number(effectiveProjectId) } }),
+    );
+  };
+
+  // Load the projects that have sites when the "From another project" tab opens.
+  useEffect(() => {
+    if (!openImportDialog || importMode !== "project" || !effectiveProjectId) return undefined;
+    let cancelled = false;
+    setSourceProjectsLoading(true);
+    mapViewApi
+      .getSitePredictionSourceProjects(Number(effectiveProjectId))
+      .then((resp) => {
+        if (cancelled) return;
+        const root = resp?.data && typeof resp.data === "object" && !Array.isArray(resp.data) ? resp.data : resp;
+        const rows = Array.isArray(root?.Data) ? root.Data : Array.isArray(root?.data) ? root.data : [];
+        setSourceProjects(rows);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setSourceProjects([]);
+        toast.error(
+          error?.response?.data?.Message || error?.message || "Could not load projects with sites.",
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setSourceProjectsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openImportDialog, importMode, effectiveProjectId]);
+
+  const handleCopySitesFromProject = async () => {
+    const sourceId = Number(sourceProjectId);
+    if (!effectiveProjectId) {
+      toast.error("ProjectId is missing. Open a project first.");
+      return;
+    }
+    if (!(sourceId > 0)) {
+      toast.warn("Select the project to import sites from.");
+      return;
+    }
+    if (
+      replaceExistingSites &&
+      !window.confirm("Delete this project's current sites and replace them with the selected project's sites?")
+    ) {
+      return;
+    }
+    setIsCopyingSites(true);
+    try {
+      const resp = await mapViewApi.copySitePredictionFromProject({
+        SourceProjectId: sourceId,
+        TargetProjectId: Number(effectiveProjectId),
+        ReplaceExisting: replaceExistingSites,
+      });
+      const root = resp?.data && typeof resp.data === "object" ? resp.data : resp;
+      if (Number(root?.Status ?? root?.status) !== 1) {
+        toast.error(root?.Message || root?.message || "Import failed.");
+        return;
+      }
+      const inserted = Number(root?.Inserted ?? 0);
+      const skipped = Number(root?.SkippedExisting ?? 0);
+      if (inserted === 0 && skipped > 0) {
+        toast.info(`All ${skipped} site rows already exist in this project. Nothing imported.`);
+      } else {
+        toast.success(
+          `${inserted} site rows imported${skipped > 0 ? `; ${skipped} already in this project were skipped` : ""}.`,
+        );
+      }
+      notifySitesChanged();
+      setOpenImportDialog(false);
+      setSourceProjectId("");
+      setReplaceExistingSites(false);
+    } catch (error) {
+      toast.error(
+        error?.response?.data?.Message || error?.data?.Message || error?.message || "Import failed.",
+      );
+    } finally {
+      setIsCopyingSites(false);
+    }
+  };
+
   const handleQuickUpload = async () => {
     if (!selectedFile) {
       toast.warn("Please select a file first.");
@@ -284,6 +375,7 @@ function UnifiedHeader({
         }
         setSelectedFile(null);
         setOpenImportDialog(false);
+        notifySitesChanged();
       } else {
         toast.error(resp?.Message || resp?.message || "Upload failed");
       }
@@ -602,6 +694,12 @@ function UnifiedHeader({
         return;
       }
       if (action === "import") {
+        setImportMode("file");
+        setOpenImportDialog(true);
+        return;
+      }
+      if (action === "import-from-project") {
+        setImportMode("project");
         setOpenImportDialog(true);
         return;
       }
@@ -1058,8 +1156,74 @@ function UnifiedHeader({
           <DialogContent title="Upload Site Prediction Data" className="sm:max-w-md text-white border-gray-700" style={{ background: "#1f2937" }}>
             <div className="p-6 text-center">
               <h2 className="text-lg font-semibold mb-4">
-                Upload Site Prediction Data
+                Import Sites
               </h2>
+              <div className="mb-4 grid grid-cols-2 rounded-lg bg-gray-700 p-1 text-sm">
+                {[
+                  { key: "file", label: "Upload file" },
+                  { key: "project", label: "From another project" },
+                ].map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setImportMode(tab.key)}
+                    className={`rounded-md px-2 py-1.5 transition-colors ${
+                      importMode === tab.key ? "bg-blue-600 text-white" : "text-gray-300 hover:text-white"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              {importMode === "project" ? (
+                <div className="flex flex-col gap-4 text-left">
+                  <p className="text-sm text-gray-400">
+                    Copy the sites of another project into this one. The other project keeps its sites.
+                  </p>
+                  <select
+                    value={sourceProjectId}
+                    onChange={(event) => setSourceProjectId(event.target.value)}
+                    disabled={sourceProjectsLoading || isCopyingSites}
+                    className="h-10 w-full rounded-md border border-gray-600 bg-gray-800 px-3 text-sm text-white"
+                  >
+                    <option value="">
+                      {sourceProjectsLoading
+                        ? "Loading projects..."
+                        : sourceProjects.length === 0
+                          ? "No other project has sites"
+                          : "Select project"}
+                    </option>
+                    {sourceProjects.map((item) => (
+                      <option key={item.project_id} value={item.project_id}>
+                        {`${item.project_name || "Project"} (Project: ${item.project_id}) - ${item.sites} sites, ${item.site_rows} cells`}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="flex items-start gap-2 text-sm text-gray-300">
+                    <input
+                      type="checkbox"
+                      checked={replaceExistingSites}
+                      onChange={(event) => setReplaceExistingSites(event.target.checked)}
+                      disabled={isCopyingSites}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      Replace this project's current sites
+                      <span className="block text-xs text-gray-500">
+                        Off: add the sites; cells this project already has are skipped.
+                      </span>
+                    </span>
+                  </label>
+                  <Button
+                    onClick={handleCopySitesFromProject}
+                    disabled={isCopyingSites || !sourceProjectId}
+                    className="w-full bg-blue-600 hover:bg-blue-500"
+                  >
+                    {isCopyingSites ? <Spinner /> : "Import Sites"}
+                  </Button>
+                </div>
+              ) : (
+              <>
               <p className="mb-4 text-sm text-gray-400">
                 Band and cluster are mandatory for every row. Use decimal degrees: latitude -90 to 90, longitude -180 to 180.
               </p>
@@ -1086,6 +1250,8 @@ function UnifiedHeader({
                   {isValidatingSiteFile ? "Checking required fields..." : isUploading ? <Spinner /> : "Upload Now"}
                 </Button>
               </div>
+              </>
+              )}
             </div>
           </DialogContent>
         </Dialog>

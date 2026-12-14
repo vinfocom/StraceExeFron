@@ -19,6 +19,7 @@ import {
   Smartphone,
   TowerControl,
   Trash2,
+  Pencil,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { mapViewApi, predictionApi } from "@/api/apiEndpoints";
@@ -44,6 +45,7 @@ import { getTechnologyFamily } from "@/utils/technologySelection";
 import { DEBUG_L3 } from "@/utils/l3Debug";
 import { canonicalNetworkLogField, canonicalNetworkLogFields } from "@/utils/networkLogExtraFields.js";
 import SwapSectorPanel from "./SwapSectorPanel";
+import ReportProgressToast from "./ReportProgressToast";
 
 // Swap Sector is disabled for now: the section is hidden from the sidebar.
 // Set to true to bring it back.
@@ -817,6 +819,7 @@ const UnifiedMapSidebar = ({
   onDeltaGridComputeStore,
   onDeltaGridFetchStored,
   onDeleteStoredGridScenario,
+  onRenameStoredGridScenario,
   mlGridEnabled,
   setMlGridEnabled,
   mlGridSize,
@@ -855,6 +858,9 @@ const UnifiedMapSidebar = ({
     [lteCountryCode],
   );
   const [storedGridScenarioMenuOpen, setStoredGridScenarioMenuOpen] = useState(false);
+  // Inline rename in the scenario menu (window.prompt does not exist in Electron).
+  const [renamingScenarioId, setRenamingScenarioId] = useState(null);
+  const [renamingScenarioName, setRenamingScenarioName] = useState("");
   const unifiedScenarioTriggerRef = useRef(null);
   const [unifiedScenarioMenuPosition, setUnifiedScenarioMenuPosition] = useState({
     top: 0,
@@ -1596,6 +1602,9 @@ const UnifiedMapSidebar = ({
   const ltePredictionToastIdRef = useRef(null);
   const ltePredictionJobIdRef = useRef(null);
   const [isRunningLteTiltRecommendation, setIsRunningLteTiltRecommendation] = useState(false);
+  // Tilt recommendation scenario saved by the last run in this session; when
+  // unknown the backend uses the project's latest saved recommendation.
+  const [lastTiltRecommendationScenarioId, setLastTiltRecommendationScenarioId] = useState(null);
   const [lteTiltRecommendationOperator, setLteTiltRecommendationOperator] = useState(LTE_RECOMMENDATION_OPTIMIZED_DEFAULTS.operator);
   const [lteTiltRecommendationRsrp, setLteTiltRecommendationRsrp] = useState(-90);
   const [lteTiltRecommendationRsrq, setLteTiltRecommendationRsrq] = useState(-14);
@@ -1844,29 +1853,45 @@ const UnifiedMapSidebar = ({
   // its sites (what the prediction covers), the technologies present in the
   // loaded grid rows, the log filters, and whatever is already selected.
   // 4G/5G are only a fallback for a project that has none of these yet.
-  const predictionGridTechnologyOptions = useMemo(() => {
+  // Technologies the prediction grid actually covers. Sources, all from the
+  // prediction itself: the project's sites, the grid rows' technology, and the
+  // bands the grid's prediction points carry (NR bands are "n<number>" -> 5G,
+  // LTE bands "B<number>"/"Band <number>" -> 4G; a bare number is ambiguous
+  // between LTE and NR and is skipped). Not the drive-test log filters (a
+  // 5G-only prediction listed 4G because the logs had 4G samples) and no
+  // hardcoded 4G/5G fallback.
+  const predictionGridTechnologies = useMemo(() => {
     const families = new Set();
     const add = (value) => {
       const family = getTechnologyFamily(value);
       if (!family || family === "ALL" || family === "UNKNOWN" || family === "NULL") return;
       families.add(family);
     };
+    const addBand = (band) => {
+      const text = String(band ?? "").trim();
+      if (/^n\d+$/i.test(text)) families.add("5G");
+      else if (/^(b|band\s*)\d+$/i.test(text)) families.add("4G");
+    };
     (siteFilterOptions?.technologies || []).forEach(add);
-    (Array.isArray(deltaGridApiState?.grids) ? deltaGridApiState.grids : []).forEach((row) =>
-      add(row?.technology ?? row?.Technology),
-    );
-    (dataFilters?.technologies || []).forEach(add);
+    (Array.isArray(deltaGridApiState?.grids) ? deltaGridApiState.grids : []).forEach((row) => {
+      add(row?.technology ?? row?.Technology);
+      (row?.baseline?.bands || []).forEach(addBand);
+      (row?.optimized?.bands || []).forEach(addBand);
+    });
     String(storedGridTechnology || "")
       .split(",")
       .forEach(add);
-    if (families.size === 0) ["4G", "5G"].forEach(add);
-    return [
+    return [...families].sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }),
+    );
+  }, [siteFilterOptions?.technologies, deltaGridApiState?.grids, storedGridTechnology]);
+  const predictionGridTechnologyOptions = useMemo(
+    () => [
       { value: "all", label: "All Technologies" },
-      ...[...families]
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }))
-        .map((technology) => ({ value: technology, label: technology })),
-    ];
-  }, [siteFilterOptions?.technologies, deltaGridApiState?.grids, dataFilters?.technologies, storedGridTechnology]);
+      ...predictionGridTechnologies.map((technology) => ({ value: technology, label: technology })),
+    ],
+    [predictionGridTechnologies],
+  );
   const handleStoredGridLayerModeChange = useCallback(
     (nextLayerMode) => {
       const aggregateMode = storedGridAggregateMode || "max";
@@ -2095,9 +2120,33 @@ const UnifiedMapSidebar = ({
 
   // Tells the map that new prediction results are stored, so it drops any
   // cached grid and reloads scenarios (see "map:predictionCompleted").
-  const notifyPredictionCompleted = (kind) => {
+  // scenarioId: public number of the optimized scenario the run produced, so
+  // the map can compute that scenario's grid at once.
+  const notifyPredictionCompleted = (kind, scenarioId) => {
     if (typeof window === "undefined") return;
-    window.dispatchEvent(new CustomEvent("map:predictionCompleted", { detail: { kind } }));
+    window.dispatchEvent(
+      new CustomEvent("map:predictionCompleted", { detail: { kind, scenarioId } }),
+    );
+  };
+
+  // Python jobs publish progress_* fields (percent, step, elapsed, time left).
+  // Older backends do not: then the plain text message is shown as before.
+  const renderJobProgress = (statusResponse, fallbackMessage) => {
+    const percent = Number(statusResponse?.progress_percent);
+    if (!Number.isFinite(percent)) return fallbackMessage;
+    const title = String(statusResponse?.progress_title || "").trim();
+    const detail = String(statusResponse?.progress_detail || "").trim();
+    const stageLabel = [title, detail].filter(Boolean).join(" · ");
+    const eta = statusResponse?.progress_eta_seconds;
+    return (
+      <ReportProgressToast
+        percent={percent}
+        label={String(statusResponse?.progress_step || "").trim() || "Starting..."}
+        stageLabel={stageLabel || undefined}
+        elapsedSeconds={statusResponse?.progress_elapsed_seconds ?? 0}
+        etaSeconds={eta === null || eta === undefined ? null : Number(eta)}
+      />
+    );
   };
 
   const pollLtePredictionStatus = useCallback(async () => {
@@ -2124,7 +2173,7 @@ const UnifiedMapSidebar = ({
         const insertedRows = Number(statusResponse?.inserted);
         const suffix = Number.isFinite(insertedRows) ? ` (${insertedRows} rows)` : "";
         toast.update(toastId, {
-          render: `Prediction completed${suffix}.`,
+          render: `Baseline prediction completed${suffix}.`,
           type: "success",
           isLoading: false,
           autoClose: 5000,
@@ -2140,9 +2189,9 @@ const UnifiedMapSidebar = ({
         stopLtePredictionMonitoring(false);
         setIsRunningLtePrediction(false);
         const errorMessage =
-          statusResponse?.error || "Prediction failed in Python service.";
+          statusResponse?.error || "Baseline prediction failed in Python service.";
         toast.update(toastId, {
-          render: `Prediction failed: ${errorMessage}`,
+          render: `Baseline prediction failed: ${errorMessage}`,
           type: "error",
           isLoading: false,
           autoClose: 7000,
@@ -2155,11 +2204,12 @@ const UnifiedMapSidebar = ({
 
       const statusLabel = status ? status.toUpperCase() : "RUNNING";
       const liveMessage = progressText
-        ? `Prediction ${statusLabel}: ${progressText}`
-        : `Prediction ${statusLabel}...`;
+        ? `Baseline prediction ${statusLabel}: ${progressText}`
+        : `Baseline prediction ${statusLabel}...`;
 
       toast.update(toastId, {
-        render: liveMessage,
+        render: renderJobProgress(statusResponse, liveMessage),
+        type: "info",
         isLoading: true,
         autoClose: false,
         closeOnClick: false,
@@ -2209,7 +2259,7 @@ const UnifiedMapSidebar = ({
         ].filter(Boolean);
         const suffix = details.length > 0 ? ` (${details.join(", ")})` : "";
         toast.update(toastId, {
-          render: `Optimized prediction completed${suffix}.`,
+          render: `Optimised prediction completed${suffix}.`,
           type: "success",
           isLoading: false,
           autoClose: 5000,
@@ -2217,7 +2267,7 @@ const UnifiedMapSidebar = ({
           draggable: true,
         });
         lteOptimisedPredictionToastIdRef.current = null;
-        notifyPredictionCompleted("optimized");
+        notifyPredictionCompleted("optimized", Number(statusResponse?.scenario_id));
         return;
       }
 
@@ -2227,7 +2277,7 @@ const UnifiedMapSidebar = ({
         const errorMessage =
           statusResponse?.error || "Optimized prediction failed in Python service.";
         toast.update(toastId, {
-          render: `Optimized prediction failed: ${errorMessage}`,
+          render: `Optimised prediction failed: ${errorMessage}`,
           type: "error",
           isLoading: false,
           autoClose: 7000,
@@ -2240,11 +2290,12 @@ const UnifiedMapSidebar = ({
 
       const statusLabel = status ? status.toUpperCase() : "RUNNING";
       const liveMessage = progressText
-        ? `Optimized prediction ${statusLabel}: ${progressText}`
-        : `Optimized prediction ${statusLabel}...`;
+        ? `Optimised prediction ${statusLabel}: ${progressText}`
+        : `Optimised prediction ${statusLabel}...`;
 
       toast.update(toastId, {
-        render: liveMessage,
+        render: renderJobProgress(statusResponse, liveMessage),
+        type: "info",
         isLoading: true,
         autoClose: false,
         closeOnClick: false,
@@ -2283,7 +2334,7 @@ const UnifiedMapSidebar = ({
 
       setIsRunningLteOptimisedPrediction(true);
       stopLteOptimisedPredictionMonitoring(true);
-      const loadingToastId = toast.loading("Starting optimized prediction from recommendation...", {
+      const loadingToastId = toast.loading("Starting optimised prediction (tilt recommendation)...", {
         autoClose: false,
         closeOnClick: false,
         draggable: false,
@@ -2324,7 +2375,7 @@ const UnifiedMapSidebar = ({
 
         lteOptimisedPredictionJobIdRef.current = jobId;
         toast.update(loadingToastId, {
-          render: `Optimized prediction running. Job: ${jobId}. Monitoring progress...`,
+          render: "Optimised prediction (tilt recommendation) started...",
           isLoading: true,
           autoClose: false,
           closeOnClick: false,
@@ -2448,6 +2499,8 @@ const UnifiedMapSidebar = ({
       const current = optionsById.get(parsedScenarioId) || {
         scenario_id: parsedScenarioId,
         status: "",
+        scenario_name: "",
+        renamable: false,
       };
       if (!current.status && item?.status) {
         current.status = String(item.status).trim();
@@ -2465,7 +2518,16 @@ const UnifiedMapSidebar = ({
       (Array.isArray(storedGridScenarioOptions)
         ? storedGridScenarioOptions
         : []
-      ).forEach((item) => addOption(item, getStoredGridPublicScenarioId(item)));
+      ).forEach((item) => {
+        const scenarioId = getStoredGridPublicScenarioId(item);
+        addOption(item, scenarioId);
+        // Only optimized (stored grid) scenarios have a name that can be edited.
+        const option = optionsById.get(Number(scenarioId));
+        if (option) {
+          option.renamable = true;
+          if (item?.scenario_name) option.scenario_name = String(item.scenario_name).trim();
+        }
+      });
     }
 
     return Array.from(optionsById.values()).sort(
@@ -2478,6 +2540,22 @@ const UnifiedMapSidebar = ({
     storedGridScenarioOptions,
     storedScenarioControlVisible,
   ]);
+
+  // The scenario's name exactly as saved (renamed or generated); "Scenario N"
+  // only when it has no name. No "Scenario N - " prefix: after a rename the
+  // user's name must show as typed.
+  const getUnifiedScenarioLabel = (scenarioId) => {
+    const option = unifiedScenarioOptions.find((item) => item.scenario_id === Number(scenarioId));
+    const name = String(option?.scenario_name || "").trim();
+    return name || `Scenario ${scenarioId}`;
+  };
+  const submitScenarioRename = (scenarioId) => {
+    const name = renamingScenarioName.trim();
+    if (!name) return;
+    onRenameStoredGridScenario?.(scenarioId, name);
+    setRenamingScenarioId(null);
+    setRenamingScenarioName("");
+  };
 
   const unifiedScenarioId =
     siteScenarioControlVisible && Number(sitePredictionScenarioId) > 0
@@ -2605,6 +2683,9 @@ const UnifiedMapSidebar = ({
         setIsRunningLteTiltRecommendation(false);
 
         const scenario = Number(statusResponse?.scenario);
+        if (Number.isFinite(scenario) && scenario > 0) {
+          setLastTiltRecommendationScenarioId(scenario);
+        }
         const outputFile = statusResponse?.output;
         const savedRecommendationRows = [
           statusResponse?.inserted,
@@ -2616,8 +2697,8 @@ const UnifiedMapSidebar = ({
 
         toast.update(toastId, {
           render: Number.isFinite(scenario) && scenario > 0
-            ? `LTE tilt recommendation completed. Scenario ${scenario} saved.`
-            : "LTE tilt recommendation completed.",
+            ? `Tilt recommendation completed. Scenario ${scenario} saved.`
+            : "Tilt recommendation completed.",
           type: "success",
           isLoading: false,
           autoClose: 5000,
@@ -2665,7 +2746,7 @@ const UnifiedMapSidebar = ({
         actionToastId = toast.info(
           <div className="space-y-2">
             <div>
-              LTE tilt recommendation is saved. Run optimized prediction now?
+              Tilt recommendation is saved. Run optimised prediction now?
             </div>
             <div className="flex gap-2">
               <button
@@ -2702,7 +2783,7 @@ const UnifiedMapSidebar = ({
         const errorMessage =
           statusResponse?.error || "LTE tilt recommendation failed in Python service.";
         toast.update(toastId, {
-          render: `LTE tilt recommendation failed: ${errorMessage}`,
+          render: `Tilt recommendation failed: ${errorMessage}`,
           type: "error",
           isLoading: false,
           autoClose: 7000,
@@ -2715,11 +2796,12 @@ const UnifiedMapSidebar = ({
 
       const statusLabel = status ? status.toUpperCase() : "RUNNING";
       const liveMessage = progressText
-        ? `LTE tilt ${statusLabel}: ${progressText}`
-        : `LTE tilt ${statusLabel}...`;
+        ? `Tilt recommendation ${statusLabel}: ${progressText}`
+        : `Tilt recommendation ${statusLabel}...`;
 
       toast.update(toastId, {
-        render: liveMessage,
+        render: renderJobProgress(statusResponse, liveMessage),
+        type: "info",
         isLoading: true,
         autoClose: false,
         closeOnClick: false,
@@ -2848,7 +2930,7 @@ const UnifiedMapSidebar = ({
 
     setIsRunningLtePrediction(true);
     stopLtePredictionMonitoring(true);
-    const loadingToastId = toast.loading("Starting prediction...", {
+    const loadingToastId = toast.loading("Starting baseline prediction...", {
       autoClose: false,
       closeOnClick: false,
       draggable: false,
@@ -2903,7 +2985,7 @@ const UnifiedMapSidebar = ({
         response,
       });
       toast.update(loadingToastId, {
-        render: `Prediction queued. Job: ${jobId}. Monitoring progress...`,
+        render: "Baseline prediction started...",
         isLoading: true,
         autoClose: false,
         closeOnClick: false,
@@ -2965,7 +3047,7 @@ const UnifiedMapSidebar = ({
 
     setIsRunningLteOptimisedPrediction(true);
     stopLteOptimisedPredictionMonitoring(true);
-    const loadingToastId = toast.loading("Starting LTE optimized prediction...", {
+    const loadingToastId = toast.loading("Starting optimised prediction...", {
       autoClose: false,
       closeOnClick: false,
       draggable: false,
@@ -3032,7 +3114,7 @@ const UnifiedMapSidebar = ({
         response,
       });
       toast.update(loadingToastId, {
-        render: `LTE optimized prediction queued. Job: ${jobId}. Monitoring progress...`,
+        render: "Optimised prediction started...",
         isLoading: true,
         autoClose: false,
         closeOnClick: false,
@@ -3076,6 +3158,34 @@ const UnifiedMapSidebar = ({
     activePolygonIdsParam,
   ]);
 
+  // Re-run the optimised prediction from the saved tilt recommendation at any
+  // time (the prompt shown when the tilt run finishes is one-off).
+  const handleRerunTiltRecommendationOptimised = useCallback(() => {
+    const radiusMeters =
+      Number(lteTiltRecommendationRadiusMeters) || LTE_RECOMMENDATION_OPTIMIZED_DEFAULTS.radiusMeters;
+    const gridResolutionMeters =
+      Number(lteTiltRecommendationGridResolutionMeters) ||
+      LTE_RECOMMENDATION_OPTIMIZED_DEFAULTS.gridResolutionMeters;
+    if (!Number.isFinite(radiusMeters) || radiusMeters <= 0) {
+      toast.error("Optimised prediction radius must be a positive number.");
+      return;
+    }
+    if (!Number.isFinite(gridResolutionMeters) || gridResolutionMeters <= 0) {
+      toast.error("Optimised prediction grid resolution must be a positive number.");
+      return;
+    }
+    startLteRecommendationOptimisedPrediction({
+      recommendationScenarioId: lastTiltRecommendationScenarioId || undefined,
+      radiusMeters,
+      gridResolutionMeters,
+    });
+  }, [
+    lteTiltRecommendationRadiusMeters,
+    lteTiltRecommendationGridResolutionMeters,
+    lastTiltRecommendationScenarioId,
+    startLteRecommendationOptimisedPrediction,
+  ]);
+
   const handleRunLteTiltRecommendation = useCallback(async () => {
     if (!canRunPrediction) {
       toast.error("Prediction is disabled for your license.");
@@ -3094,7 +3204,7 @@ const UnifiedMapSidebar = ({
 
     setIsRunningLteTiltRecommendation(true);
     stopLteTiltRecommendationMonitoring(true);
-    const loadingToastId = toast.loading("Starting LTE tilt recommendation...", {
+    const loadingToastId = toast.loading("Starting tilt recommendation...", {
       autoClose: false,
       closeOnClick: false,
       draggable: false,
@@ -3167,7 +3277,7 @@ const UnifiedMapSidebar = ({
 
       lteTiltRecommendationJobIdRef.current = jobId;
       toast.update(loadingToastId, {
-        render: `LTE tilt recommendation queued. Job: ${jobId}. Monitoring progress...`,
+        render: "Tilt recommendation started...",
         isLoading: true,
         autoClose: false,
         closeOnClick: false,
@@ -4919,7 +5029,7 @@ const UnifiedMapSidebar = ({
                 >
                   <span className="truncate">
                     {Number.isFinite(Number(unifiedScenarioId)) && Number(unifiedScenarioId) > 0
-                      ? `Scenario ${unifiedScenarioId}`
+                      ? getUnifiedScenarioLabel(unifiedScenarioId)
                       : "No scenarios"}
                   </span>
                   <ChevronDown className="h-3.5 w-3.5 text-slate-300 shrink-0" />
@@ -4944,16 +5054,69 @@ const UnifiedMapSidebar = ({
                             key={`unified-scenario-${scenarioId}`}
                             className="flex items-center gap-1 border-b border-slate-800 px-2 py-1.5 last:border-b-0"
                           >
+                            {renamingScenarioId === scenarioId ? (
+                              <>
+                                <input
+                                  autoFocus
+                                  value={renamingScenarioName}
+                                  onChange={(event) => setRenamingScenarioName(event.target.value)}
+                                  onKeyDown={(event) => {
+                                    if (event.key === "Enter") submitScenarioRename(scenarioId);
+                                    if (event.key === "Escape") setRenamingScenarioId(null);
+                                  }}
+                                  maxLength={200}
+                                  placeholder={`Scenario ${scenarioId} name`}
+                                  className="h-6 min-w-0 flex-1 rounded border border-slate-600 bg-slate-800 px-1.5 text-xs text-white outline-none focus:border-cyan-400"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => submitScenarioRename(scenarioId)}
+                                  disabled={!renamingScenarioName.trim()}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded bg-emerald-600/90 text-white hover:bg-emerald-500 disabled:opacity-50"
+                                  title="Save name"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setRenamingScenarioId(null)}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded bg-slate-600 text-white hover:bg-slate-500"
+                                  title="Cancel"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </>
+                            ) : (
+                              <>
                             <button
                               type="button"
                               onClick={() => {
                                 handleUnifiedScenarioChange(scenarioId);
                                 setStoredGridScenarioMenuOpen(false);
                               }}
+                              title={`Scenario ${scenarioId}: ${getUnifiedScenarioLabel(scenarioId)}`}
                               className={`flex-1 truncate text-left text-xs ${isSelected ? "text-cyan-300" : "text-white"}`}
                             >
-                              {`Scenario ${scenarioId}${item.status ? ` (${item.status})` : ""}`}
+                              {`${getUnifiedScenarioLabel(scenarioId)}${item.status ? ` (${item.status})` : ""}`}
                             </button>
+                            {item.renamable && onRenameStoredGridScenario && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingScenarioId(scenarioId);
+                                  setRenamingScenarioName(
+                                    item.scenario_name &&
+                                      item.scenario_name.toLowerCase() !== `scenario ${scenarioId}`
+                                      ? item.scenario_name
+                                      : "",
+                                  );
+                                }}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded bg-blue-600/90 text-white hover:bg-blue-500"
+                                title={`Rename Scenario ${scenarioId}`}
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleUnifiedScenarioDelete(scenarioId)}
@@ -4962,6 +5125,8 @@ const UnifiedMapSidebar = ({
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
+                              </>
+                            )}
                           </div>
                         );
                       })
@@ -5013,13 +5178,21 @@ const UnifiedMapSidebar = ({
               />
               {Boolean(deltaGridApiState?.gridVisible) && (
                 <div className="pt-1 bg-slate-900/40 rounded-lg p-2 space-y-2">
-                  <MultiSelectRow
-                    label="Technology"
-                    values={storedGridTechnology === "ALL" ? [] : storedGridTechnology.split(",")}
-                    onChange={handleStoredGridTechnologyChange}
-                    options={predictionGridTechnologyOptions}
-                    placeholder="Select technology"
-                  />
+                  {predictionGridTechnologies.length > 1 ? (
+                    <MultiSelectRow
+                      label="Technology"
+                      values={storedGridTechnology === "ALL" ? [] : storedGridTechnology.split(",")}
+                      onChange={handleStoredGridTechnologyChange}
+                      options={predictionGridTechnologyOptions}
+                      placeholder="Select technology"
+                    />
+                  ) : predictionGridTechnologies.length === 1 ? (
+                    // One technology: nothing to choose, the grid is that technology.
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="font-medium text-slate-200">Technology</span>
+                      <span className="text-slate-300">{predictionGridTechnologies[0]}</span>
+                    </div>
+                  ) : null}
                 </div>
               )}
               {(deltaGridApiState?.computing || deltaGridApiState?.fetching) && (
@@ -5432,6 +5605,30 @@ const UnifiedMapSidebar = ({
                           </span>
                         ) : (
                           "Run LTE Tilt Recommendation"
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={handleRerunTiltRecommendationOptimised}
+                        disabled={
+                          !canRunPrediction ||
+                          isRunningLteOptimisedPrediction ||
+                          isRunningLteTiltRecommendation
+                        }
+                        className="w-full h-8 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500"
+                        title={
+                          lastTiltRecommendationScenarioId
+                            ? `Run the optimised prediction from tilt recommendation scenario ${lastTiltRecommendationScenarioId}`
+                            : "Run the optimised prediction from the latest saved tilt recommendation"
+                        }
+                      >
+                        {isRunningLteOptimisedPrediction ? (
+                          <span className="inline-flex items-center gap-2">
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            Optimised prediction running...
+                          </span>
+                        ) : (
+                          "Run Optimised from Tilt Recommendation"
                         )}
                       </Button>
                       <div className="mt-2 border-t border-slate-700/50 pt-3 space-y-2">

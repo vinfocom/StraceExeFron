@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "react-toastify";
-import { mapViewApi } from "@/api/apiEndpoints";
+import { mapViewApi, sitePredictionApi } from "@/api/apiEndpoints";
 import { Button } from "@/components/ui/button";
 import {
   getProviderColor,
@@ -1017,8 +1017,53 @@ const AddSiteFormDialog = ({
   availableBands = [],
   availablePcis = [],
   siteData = [],
+  scenarioOptions = [],
+  currentScenarioId = null,
 }) => {
   const [form, setForm] = useState(() => createInitialForm(projectId, pickedLatLng));
+  // "baseline" (default) | "scenario:<n>" | "new"
+  const [saveTarget, setSaveTarget] = useState("baseline");
+  // The map only loads the scenario list while the site layer is shown, so
+  // the dialog fetches it itself when it opens.
+  const [fetchedScenarioIds, setFetchedScenarioIds] = useState([]);
+  useEffect(() => {
+    const numericProjectId = Number(projectId);
+    if (!open || !Number.isFinite(numericProjectId) || numericProjectId <= 0) return undefined;
+    let cancelled = false;
+    sitePredictionApi
+      .getScenarios({ projectId: numericProjectId })
+      .then((response) => {
+        const root = response?.data && typeof response.data === "object" ? response.data : response || {};
+        const rows = Array.isArray(root?.Data)
+          ? root.Data
+          : Array.isArray(root?.data?.Data)
+            ? root.data.Data
+            : Array.isArray(root?.data)
+              ? root.data
+              : [];
+        if (!cancelled) setFetchedScenarioIds(rows.map((row) => Number(row?.scenario_id ?? row?.id)));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, projectId]);
+  const scenarioNumbers = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [...(scenarioOptions || []), ...fetchedScenarioIds]
+            .map((option) => Number(option?.scenario_id ?? option))
+            .filter((value) => Number.isInteger(value) && value >= 1 && value <= 6),
+        ),
+      ).sort((a, b) => a - b),
+    [scenarioOptions, fetchedScenarioIds],
+  );
+  const canCreateScenario = scenarioNumbers.length < 6;
+
+  useEffect(() => {
+    if (open) setSaveTarget("baseline");
+  }, [open]);
   const [expandedSectors, setExpandedSectors] = useState(() => new Set([0]));
   const [submitting, setSubmitting] = useState(false);
   const [copyNearbyDecision, setCopyNearbyDecision] = useState(null);
@@ -1222,12 +1267,29 @@ const AddSiteFormDialog = ({
 
     setSubmitting(true);
     try {
+      let target = saveTarget;
+      let scenario = target.startsWith("scenario:") ? Number(target.slice(9)) : null;
       for (const payload of payloads) {
-        await mapViewApi.addSitePrediction(payload);
+        const response = await mapViewApi.addSitePrediction({
+          ...payload,
+          saveTarget: target === "new" ? "new_scenario" : scenario ? "scenario" : "baseline",
+          ...(scenario ? { scenario } : {}),
+        });
+        if (target === "new") {
+          // The first cell creates the scenario; the other cells go into it.
+          const body = response?.data && typeof response.data === "object" ? response.data : response;
+          scenario = Number(body?.Scenario ?? body?.scenario);
+          if (!Number.isInteger(scenario) || scenario < 1) {
+            throw new Error("The new scenario number was not returned by the server.");
+          }
+          target = `scenario:${scenario}`;
+        }
       }
-      toast.success("Site added successfully!");
+      toast.success(
+        scenario ? `Site added to Scenario ${scenario}.` : "Site added to Baseline.",
+      );
       onOpenChange(false);
-      onSuccess?.();
+      onSuccess?.({ saveTarget: scenario ? "scenario" : "baseline", scenario: scenario || null });
     } catch (error) {
       console.error("Add site error:", error);
       const apiError = error?.response?.data ?? error?.data;
@@ -1353,6 +1415,29 @@ const AddSiteFormDialog = ({
               <h2 className="text-lg font-semibold text-slate-900">Add Site</h2>
               <p className="text-sm text-slate-500">Network planning configuration</p>
             </div>
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            <label htmlFor="add-site-save-target" className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Save to
+            </label>
+            <select
+              id="add-site-save-target"
+              value={saveTarget}
+              onChange={(event) => setSaveTarget(event.target.value)}
+              disabled={submitting}
+              className="h-9 min-w-[170px] rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              title="Baseline changes the project's sites. A scenario keeps the site only in that scenario."
+            >
+              <option value="baseline">Baseline</option>
+              {scenarioNumbers.map((number) => (
+                <option key={number} value={`scenario:${number}`}>
+                  {`Scenario ${number}${Number(currentScenarioId) === number ? " (current)" : ""}`}
+                </option>
+              ))}
+              <option value="new" disabled={!canCreateScenario}>
+                {canCreateScenario ? "New scenario" : "New scenario (all 6 used)"}
+              </option>
+            </select>
           </div>
           <button
             type="button"

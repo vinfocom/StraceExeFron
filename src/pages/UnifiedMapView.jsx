@@ -2056,6 +2056,7 @@ const UnifiedMapView = () => {
   const [sitePredictionVersion, setSitePredictionVersion] = useState("original");
   const [sitePredictionScenarioId, setSitePredictionScenarioId] = useState(null);
   const [sitePredictionScenarioOptions, setSitePredictionScenarioOptions] = useState([]);
+  const [siteScenarioListRevision, setSiteScenarioListRevision] = useState(0);
   const [modeMethod, setModeMethod] = useState("Operator");
   const [siteLabelField, setSiteLabelField] = useState("none");
   const [showSiteMarkers, setShowSiteMarkers] = useState(true);
@@ -3621,6 +3622,11 @@ const UnifiedMapView = () => {
     window.dispatchEvent(new CustomEvent("map:selectAllSectors"));
   }, [isDeltaGridCompleteMode, lteGridEnabled]);
 
+  // Set below once handleDeltaGridComputeStore exists; lets a fetch that finds
+  // no stored grid compute it. Each project/version/scenario/technology is
+  // auto-computed at most once per session (no compute loops).
+  const computeStoreGridRef = useRef(null);
+  const autoComputedGridKeysRef = useRef(new Set());
   const handleDeltaGridFetchStored = useCallback(async ({ version, scenarioId, technology } = {}) => {
     const numericProjectId = Number(projectId);
     if (!Number.isFinite(numericProjectId) || numericProjectId <= 0) {
@@ -3719,6 +3725,20 @@ const UnifiedMapView = () => {
       // An empty answer usually means the grid has not been computed yet.
       // Caching it would keep showing "no grid" after the compute finishes.
       if (gridsCount > 0) storedGridAnalyticsCacheRef.current.set(cacheKey, result);
+      // Grid analytics are stored per scenario and technology and are only
+      // written by a compute. A scenario that was just produced (or a technology
+      // never computed for it) therefore has no stored grid, and the map showed
+      // "0 grids". Compute it once and show it instead.
+      const computeStore = computeStoreGridRef.current;
+      if (gridsCount === 0 && computeStore && !autoComputedGridKeysRef.current.has(cacheKey)) {
+        autoComputedGridKeysRef.current.add(cacheKey);
+        setDeltaGridApiState((prev) => ({ ...prev, fetching: false }));
+        return computeStore({
+          showGridAfterCompute: true,
+          scenarioId: effectiveScenarioId,
+          technology: effectiveTechnology,
+        });
+      }
       applyGridResult(result, { showToast: true });
       return true;
     } catch (error) {
@@ -3841,6 +3861,30 @@ const UnifiedMapView = () => {
       cancelled = true;
     };
   }, [projectId, storedGridVersion, storedGridScenarioRefreshKey]);
+
+  const handleRenameStoredGridScenario = useCallback(async (scenarioId, scenarioName) => {
+    const numericProjectId = Number(projectId);
+    const numericScenarioId = Number(scenarioId);
+    const name = String(scenarioName || "").trim();
+    if (!(numericProjectId > 0) || !(numericScenarioId > 0) || !name) return;
+    try {
+      await mapViewApi.renameLtePredictionOptimisedScenario({
+        ProjectId: numericProjectId,
+        ScenarioId: numericScenarioId,
+        ScenarioName: name,
+      });
+      setStoredGridScenarioOptions((prev) =>
+        prev.map((option) =>
+          option.scenario_id === numericScenarioId ? { ...option, scenario_name: name } : option,
+        ),
+      );
+      toast.success(`Scenario ${numericScenarioId} renamed to "${name}".`);
+    } catch (error) {
+      toast.error(
+        error?.response?.data?.Message || error?.message || "Failed to rename scenario.",
+      );
+    }
+  }, [projectId]);
 
   const handleDeleteStoredGridScenario = useCallback(async (scenarioIdFromRow = null) => {
     const numericProjectId = Number(projectId);
@@ -3998,7 +4042,7 @@ const UnifiedMapView = () => {
     return () => {
       cancelled = true;
     };
-  }, [projectId, enableSiteToggle, siteToggle]);
+  }, [projectId, enableSiteToggle, siteToggle, siteScenarioListRevision]);
 
   
 
@@ -4113,6 +4157,7 @@ const UnifiedMapView = () => {
       return false;
     }
   }, [projectId, lteGridSizeMeters, setProject, storedGridScenarioId, storedGridTechnology]);
+  computeStoreGridRef.current = handleDeltaGridComputeStore;
 
   const handleDeltaGridManualFetch = useCallback(async ({
     version,
@@ -4205,6 +4250,42 @@ const UnifiedMapView = () => {
       scenarioId: storedGridScenarioId,
       technology: storedGridTechnology,
     });
+  // After a run stores results, compute its grid right away at the project's
+  // grid size (the same size the baseline grid uses), so nobody has to press
+  // Compute. Baseline run -> baseline grid; optimized / tilt-recommendation run
+  // -> the grid of the scenario it produced. "ALL" is always computed because
+  // the tilt recommendation reads that grid; the selected technology too.
+  const autoComputeAfterRunRef = useRef(null);
+  autoComputeAfterRunRef.current = async ({ kind, scenarioId }) => {
+    const computeStore = computeStoreGridRef.current;
+    if (!computeStore) return false;
+    const isOptimized = kind === "optimized";
+    const runScenarioId = Number(scenarioId);
+    if (isOptimized && !(Number.isFinite(runScenarioId) && runScenarioId > 0)) return false;
+    // 0 = no scenario (baseline grid); see handleDeltaGridComputeStore.
+    const targetScenarioId = isOptimized ? runScenarioId : 0;
+    const selectedTechnology = String(storedGridTechnology || "ALL").trim().toUpperCase();
+    const technologies = selectedTechnology === "ALL" ? ["ALL"] : ["ALL", selectedTechnology];
+    const showGrid = gridVisibleRef.current;
+    if (isOptimized) {
+      setStoredGridScenarioId(runScenarioId);
+    }
+    let ok = true;
+    for (const technology of technologies) {
+      const isLast = technology === technologies[technologies.length - 1];
+      ok =
+        (await computeStore({
+          showGridAfterCompute: showGrid && isLast,
+          scenarioId: targetScenarioId,
+          technology,
+        })) && ok;
+      const versionKey = isOptimized ? "optimized" : "original";
+      autoComputedGridKeysRef.current.add(
+        `${Number(projectId)}:${versionKey}:${isOptimized ? runScenarioId : ""}:${technology}`,
+      );
+    }
+    return ok;
+  };
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
     const handlePredictionCompleted = (event) => {
@@ -4213,11 +4294,21 @@ const UnifiedMapView = () => {
         return;
       }
       storedGridAnalyticsCacheRef.current.clear();
+      // New results: a grid that was auto-computed earlier is stale now.
+      autoComputedGridKeysRef.current.clear();
       if (event?.detail?.kind === "optimized") {
         preferNewestStoredGridScenarioRef.current = true;
       }
       setStoredGridScenarioRefreshKey((key) => key + 1);
-      if (gridVisibleRef.current) void refetchVisibleGridRef.current?.();
+      void (async () => {
+        const computed = await autoComputeAfterRunRef.current?.({
+          kind: event?.detail?.kind,
+          scenarioId: event?.detail?.scenarioId,
+        });
+        // Compute not possible (no scenario id, or it failed): fall back to
+        // refetching, which itself computes a missing grid once.
+        if (!computed && gridVisibleRef.current) void refetchVisibleGridRef.current?.();
+      })();
     };
     window.addEventListener("map:predictionCompleted", handlePredictionCompleted);
     return () => window.removeEventListener("map:predictionCompleted", handlePredictionCompleted);
@@ -7703,6 +7794,22 @@ const UnifiedMapView = () => {
     refetchDominanceDetails,
   ]);
 
+  // Sites were added from outside the map (file upload or copy from another
+  // project in the header's Import Site dialog): reload them.
+  const reloadDataRef = useRef(reloadData);
+  reloadDataRef.current = reloadData;
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleSitesChanged = (event) => {
+      const eventProjectId = Number(event?.detail?.projectId);
+      if (eventProjectId > 0 && eventProjectId !== Number(projectId)) return;
+      if (typeof refetchSites === "function") refetchSites();
+      reloadDataRef.current?.();
+    };
+    window.addEventListener("map:sitesChanged", handleSitesChanged);
+    return () => window.removeEventListener("map:sitesChanged", handleSitesChanged);
+  }, [projectId, refetchSites]);
+
   const filteredNeighbors = useMemo(() => {
     let data = polygonFilteredNeighborData || [];
     if (!data.length) return [];
@@ -8587,6 +8694,7 @@ const UnifiedMapView = () => {
         onDeltaGridComputeStore={handleDeltaGridComputeStore}
         onDeltaGridFetchStored={handleDeltaGridManualFetch}
         onDeleteStoredGridScenario={handleDeleteStoredGridScenario}
+        onRenameStoredGridScenario={handleRenameStoredGridScenario}
         mlGridEnabled={mlGridEnabled}
         setMlGridEnabled={setMlGridEnabled}
         mlGridSize={mlGridSize}
@@ -9137,13 +9245,24 @@ const UnifiedMapView = () => {
         onOpenChange={setShowAddSiteDialog}
         projectId={projectId}
         pickedLatLng={pickedLatLng}
-        onSuccess={() => {
+        onSuccess={(result) => {
+          if (result?.scenario) {
+            // Select the scenario the site went into and reload the scenario list.
+            setSitePredictionScenarioId(result.scenario);
+            setSiteScenarioListRevision((revision) => revision + 1);
+            const siteVersion = String(sitePredictionVersion || "original").toLowerCase();
+            if (siteVersion !== "updated" && siteVersion !== "delta") {
+              toast.info(`The site is only in Scenario ${result.scenario}. Switch the site view to Optimized, Scenario ${result.scenario} to see it.`);
+            }
+          }
           refetchSites(true);
           setPdfSiteRevision((revision) => revision + 1);
         }}
         availableBands={combinedBands}
         availablePcis={combinedPcis}
         siteData={siteData}
+        scenarioOptions={sitePredictionScenarioOptions}
+        currentScenarioId={sitePredictionScenarioId}
       />
     </div>
   );

@@ -2366,6 +2366,16 @@ export const mapViewApi = {
   deleteSitePredictionScenario: sitePredictionApi.deleteScenario,
   deleteLtePredictionOptimisedScenario: (payload, config = {}) =>
     api.post("/api/MapView/DeleteLtePredictionOptimisedScenario", payload, config),
+  // Import sites from another project (copy, the source keeps its sites).
+  getSitePredictionSourceProjects: (targetProjectId, config = {}) =>
+    api.get("/api/MapView/GetSitePredictionSourceProjects", {
+      ...config,
+      params: { targetProjectId },
+    }),
+  copySitePredictionFromProject: (payload, config = {}) =>
+    api.post("/api/MapView/CopySitePredictionFromProject", payload, config),
+  renameLtePredictionOptimisedScenario: (payload, config = {}) =>
+    api.post("/api/MapView/RenameLtePredictionOptimisedScenario", payload, config),
   deleteSitePrediction: sitePredictionApi.delete,
   assignSitePredictionToProject: sitePredictionApi.assignToProject,
 
