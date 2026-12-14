@@ -84,6 +84,8 @@
     "@luma.gl/core": "9.3.6",
     "@luma.gl/webgl": "9.3.6",
     "fast-xml-parser": "^5.3.4",
+    "glob": "^14.0.9",
+    "unzipper": "^0.12.5",
     "uuid": "^11.1.1"
   }
 }

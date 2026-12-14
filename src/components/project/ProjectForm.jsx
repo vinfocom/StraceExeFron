@@ -17,6 +17,7 @@ import {
   ChevronDown,
   ChevronUp,
   Trash2,
+  Search,
 } from "lucide-react";
 import {
   Card,
@@ -55,12 +56,27 @@ const PolygonDropdown = ({
   onDeletePolygon,
 }) => {
   const [open, setOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
   const dropdownRef = useRef(null);
+  const searchInputRef = useRef(null);
   const safePolygons = Array.isArray(polygons) ? polygons : [];
   const selected = safePolygons.find((p) => p.value === selectedPolygon);
+  const normalizedSearchTerm = searchTerm.trim().toLowerCase();
+  const filteredPolygons = normalizedSearchTerm
+    ? safePolygons.filter((polygon) =>
+        `${polygon.label ?? ""} ${polygon.value ?? ""}`
+          .toLowerCase()
+          .includes(normalizedSearchTerm),
+      )
+    : safePolygons;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setSearchTerm("");
+      return;
+    }
+
+    searchInputRef.current?.focus();
 
     const handlePointerDown = (event) => {
       if (!dropdownRef.current?.contains(event.target)) {
@@ -95,13 +111,37 @@ const PolygonDropdown = ({
       </button>
 
       {open && !disabled && (
-        <div className="absolute z-30 mt-1 max-h-72 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg">
+        <div className="absolute z-30 mt-1 flex max-h-72 w-full flex-col rounded-lg border border-gray-200 bg-white shadow-lg">
+          {safePolygons.length > 0 && (
+            <div className="border-b border-gray-100 p-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchTerm}
+                  onChange={(event) => setSearchTerm(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") setOpen(false);
+                  }}
+                  placeholder="Search polygons..."
+                  aria-label="Search polygons"
+                  className="w-full rounded-md border border-gray-200 py-2 pl-9 pr-3 text-sm text-gray-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200"
+                />
+              </div>
+            </div>
+          )}
           {safePolygons.length === 0 ? (
             <div className="px-3 py-2.5 text-sm text-gray-500">
               No polygons available
             </div>
+          ) : filteredPolygons.length === 0 ? (
+            <div className="px-3 py-2.5 text-sm text-gray-500">
+              No polygons match “{searchTerm.trim()}”
+            </div>
           ) : (
-            safePolygons.map((p) => {
+            <div className="min-h-0 overflow-y-auto">
+              {filteredPolygons.map((p) => {
               const isSelected = Number(p.value) === Number(selectedPolygon);
               const isDeleting = Number(deletingPolygonId) === Number(p.value);
 
@@ -147,7 +187,8 @@ const PolygonDropdown = ({
                   </button>
                 </div>
               );
-            })
+              })}
+            </div>
           )}
         </div>
       )}
@@ -288,10 +329,7 @@ const ClutterOption = ({ enabled, setEnabled, disabled }) => (
         Run clutter processing
       </Label>
     </div>
-    <p className="text-xs text-amber-800 mt-1.5 ml-6">
-      Classifies the project area into clutter types (urban, open, water...). Turn it off to
-      create the project faster; it can be run later from the map.
-    </p>
+    
   </div>
 );
 

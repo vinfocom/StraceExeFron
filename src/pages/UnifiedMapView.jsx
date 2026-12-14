@@ -3288,11 +3288,17 @@ const UnifiedMapView = () => {
 
   useEffect(() => {
     // Ask once per project, after the clutter layer has really loaded and
-    // returned no tiles (not while it loads, fails, or setup is still running).
+    // returned no tiles (or a not-found response), but not for unrelated
+    // request failures or while setup is still running.
+    if (!clutterTilesEnabled) {
+      clutterMissingPromptedRef.current = null;
+      return;
+    }
+    const clutterErrorMeansMissing = /\b404\b|(?:clutter|tiles?|data).{0,40}(?:not found|no data|missing)|(?:not found|no data|missing).{0,40}(?:clutter|tiles?|data)/i
+      .test(String(clutterTileError || ""));
     if (
-      !clutterTilesEnabled ||
       clutterTileLoading ||
-      clutterTileError ||
+      (clutterTileError && !clutterErrorMeansMissing) ||
       clutterJobRunning ||
       projectSetup.running ||
       clutterTiles.length > 0
@@ -3302,7 +3308,7 @@ const UnifiedMapView = () => {
     clutterMissingPromptedRef.current = promptKey;
     const promptToastId = toast.info(
       <div className="flex items-center justify-between gap-3">
-        <span className="text-sm">No clutter data for this project.</span>
+        <span className="text-sm">No clutter data was found for this project.</span>
         <button
           type="button"
           className="shrink-0 rounded bg-blue-600 px-2 py-1 text-xs font-semibold text-white hover:bg-blue-500"
