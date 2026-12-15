@@ -5,7 +5,9 @@ import {
   normalizeBandName,
   normalizeProviderName,
   normalizeTechName,
+  getRegisteredColor,
 } from "@/utils/colorUtils";
+import { getPciColor } from "@/utils/metrics";
 
 const FALLBACK_COLORS = [
   { min: 0.8, color: "#16a34a" },
@@ -15,6 +17,14 @@ const FALLBACK_COLORS = [
   { min: 0.0, color: "#dc2626" },
 ];
 const METRIC_RANGE_EPSILON = 1e-9;
+const isPciMetric = (metric) => ["pci", "best_pci"].includes(String(metric || "").trim().toLowerCase());
+const getPointPci = (point) => {
+  const value = point?.pci ?? point?.PCI ?? point?.Pci ?? point?.physical_cell_id ??
+    point?.physicalCellId ?? point?.pci_or_psi ?? point?.best_pci ?? point?.bestPci;
+  if (value == null || String(value).trim() === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.floor(parsed) : null;
+};
 
 const AGGREGATION_METHODS = {
   median: (values) => {
@@ -156,6 +166,7 @@ const normalizePath = (poly) => {
 
 const getMetricValueFromPoint = (point, metric) => {
   const m = String(metric || "").toLowerCase();
+  if (isPciMetric(m)) return getPointPci(point);
   const aliases = {
     delta: ["delta", "difference"],
     dl_thpt: ["dl_thpt", "dl_tpt", "dl_rpt", "dl_throughput", "throughput_dl", "download"],
@@ -177,6 +188,7 @@ const getMetricValueFromPoint = (point, metric) => {
 };
 
 const getLegendCategoryValue = (point, key) => {
+  if (key === "pci") return getPointPci(point) ?? "Unknown";
   if (key === "provider") {
     return normalizeProviderName(
       point?.provider ?? point?.Provider ?? point?.network ?? point?.Network ?? "",
@@ -203,6 +215,17 @@ const getLegendCategoryValue = (point, key) => {
   }
 
   return "Unknown";
+};
+
+const matchesCoverageHoleFilters = (point, coverageHoleFilters) => {
+  const activeFilters = Object.entries(coverageHoleFilters || {}).filter(
+    ([, config]) => config?.enabled,
+  );
+  return activeFilters.every(([metric, config]) => {
+    const value = getMetricValueFromPoint(point, metric);
+    const threshold = Number.parseFloat(config?.threshold);
+    return Number.isFinite(value) && Number.isFinite(threshold) && value < threshold;
+  });
 };
 
 const matchesLegendMetricRange = (value, legendFilter) => {
@@ -352,10 +375,13 @@ const LtePredictionLocationLayer = ({
   mlGridSize = 50,
   mlGridAggregation = "mean",
   legendFilter = null,
+  coverageHoleFilters = {},
+  applyCoverageHoleFilters = false,
 }) => {
   const [zoomLevel, setZoomLevel] = useState(13);
   const [hovered, setHovered] = useState(null);
   const [metricColorOverrides, setMetricColorOverrides] = useState({});
+  const [pciColorOverrides, setPciColorOverrides] = useState({});
   const normalizedStoredGridOpacity = useMemo(() => {
     const nextOpacity = Number(storedGridOpacity);
     if (!Number.isFinite(nextOpacity)) return 0.55;
@@ -389,6 +415,19 @@ const LtePredictionLocationLayer = ({
         "stracer:map-threshold-color-change",
         handleThresholdColorChange,
       );
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleCategoryColorChange = (event) => {
+      if (String(event?.detail?.colorBy || "").trim().toLowerCase() !== "pci") return;
+      const pci = Number.parseInt(String(event?.detail?.value ?? ""), 10);
+      const color = String(event?.detail?.color || "").trim();
+      if (!Number.isFinite(pci) || !/^#[0-9a-f]{6}$/i.test(color)) return;
+      setPciColorOverrides((current) => ({ ...current, [String(pci)]: color }));
+    };
+    window.addEventListener("stracer:map-category-color-change", handleCategoryColorChange);
+    return () => window.removeEventListener("stracer:map-category-color-change", handleCategoryColorChange);
   }, []);
 
   const polygonPaths = useMemo(() => {
@@ -430,6 +469,10 @@ const LtePredictionLocationLayer = ({
     let points = parsedPoints.filter((point) =>
       matchesLegendFilter(point, legendFilter, selectedMetric),
     );
+
+    if (applyCoverageHoleFilters) {
+      points = points.filter((point) => matchesCoverageHoleFilters(point, coverageHoleFilters));
+    }
 
     if (mlGridEnabled || aggregateOverlaps) {
       const grouped = new Map();
@@ -485,16 +528,40 @@ const LtePredictionLocationLayer = ({
         const aggregatedSites = [
           ...new Set(cell.points.map((p) => p.siteId).filter(Boolean)),
         ];
+        const pciCounts = new Map();
+        const pciScores = new Map();
+        cell.points.forEach((point) => {
+          const pci = getPointPci(point);
+          if (pci === null) return;
+          pciCounts.set(pci, (pciCounts.get(pci) || 0) + 1);
+          const signal = Number(point.rsrp ?? point.RSRP ?? point.reference_signal_power);
+          const score = Number.isFinite(signal)
+            ? signal
+            : isPciMetric(selectedMetric)
+              ? null
+              : Number.isFinite(point.value) ? point.value : null;
+          if (Number.isFinite(score)) {
+            pciScores.set(pci, Math.max(pciScores.get(pci) ?? Number.NEGATIVE_INFINITY, score));
+          }
+        });
+        const bestPci = pciScores.size > 0
+          ? [...pciScores.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0]
+          : pciCounts.size > 0
+            ? [...pciCounts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0]
+            : null;
 
         if (values.length === 0) {
           return {
             ...cell.points[0],
             lat: cell.cellLat,
             lng: cell.cellLng,
+            value: isPciMetric(selectedMetric) ? bestPci : cell.points[0].value,
             isAggregated: true,
             isGridCell: mlGridEnabled,
             overlapCount: cell.points.length,
             aggregatedSites,
+            pci: bestPci,
+            best_pci: bestPci,
             polygon: cell.polygon,
             sampleCount,
           };
@@ -526,12 +593,15 @@ const LtePredictionLocationLayer = ({
           if (mlGridAggregation === "median") aggValue = median;
           if (mlGridAggregation === "mode") aggValue = mode;
         }
+        if (isPciMetric(selectedMetric)) aggValue = bestPci;
 
         return {
           ...cell.points[0],
           lat: cell.cellLat,
           lng: cell.cellLng,
           value: aggValue,
+          pci: bestPci,
+          best_pci: bestPci,
           mean,
           median,
           mode,
@@ -553,6 +623,8 @@ const LtePredictionLocationLayer = ({
   }, [
     parsedPoints,
     legendFilter,
+    coverageHoleFilters,
+    applyCoverageHoleFilters,
     selectedMetric,
     filterInsidePolygons,
     polygonPaths,
@@ -573,6 +645,11 @@ const LtePredictionLocationLayer = ({
 
   const resolveMetricColor = useCallback(
     (value) => {
+      if (isPciMetric(selectedMetric)) {
+        const pci = Number.parseInt(String(value ?? ""), 10);
+        if (!Number.isFinite(pci)) return "#6b7280";
+        return pciColorOverrides[String(pci)] || getRegisteredColor("pci", pci) || getPciColor(pci);
+      }
       const thresholdColor = getColorFromThresholds(
         value,
         selectedMetric,
@@ -588,7 +665,7 @@ const LtePredictionLocationLayer = ({
       if (hookColor && hookColor !== "#808080") return hookColor;
       return getFallbackColor(value, selectedMetric);
     },
-    [getMetricColor, metricColorOverrides, selectedMetric, thresholds],
+    [getMetricColor, metricColorOverrides, pciColorOverrides, selectedMetric, thresholds],
   );
 
   const pointLayerData = useMemo(() => {
@@ -645,10 +722,19 @@ const LtePredictionLocationLayer = ({
           colorByOperator: Boolean(cell?.colorByOperator),
           band: cell?.band ?? cell?.Band ?? null,
           technology: cell?.technology ?? cell?.Technology ?? null,
-          pci: cell?.pci ?? cell?.PCI ?? null,
+          pci: cell?.pci ?? cell?.PCI ?? cell?.Pci ?? cell?.best_pci ?? cell?.bestPci ?? null,
+          best_pci: cell?.best_pci ?? cell?.bestPci ?? cell?.pci ?? cell?.PCI ?? null,
           selectedMetric,
           color: (() => {
             const metric = cell?.deltaCompare ? "delta" : selectedMetric;
+            if (isPciMetric(metric)) {
+              const pci = getPointPci(cell);
+              const color = pci === null
+                ? "#6b7280"
+                : pciColorOverrides[String(pci)] || getRegisteredColor("pci", pci) || getPciColor(pci);
+              const [r, g, b] = toRgbaArray(color, Math.round(190 * normalizedStoredGridOpacity));
+              return [r, g, b, Math.round(190 * normalizedStoredGridOpacity)];
+            }
             const thresholdColor = cell?.colorByOperator
               ? null
               : getColorFromThresholds(
@@ -676,6 +762,9 @@ const LtePredictionLocationLayer = ({
               : [107, 114, 128, Math.round(190 * normalizedStoredGridOpacity)];
           })(),
         }))
+        .filter((cell) =>
+          !applyCoverageHoleFilters || matchesCoverageHoleFilters(cell, coverageHoleFilters),
+        )
         .filter((cell) => Array.isArray(cell.polygon) && cell.polygon.length >= 3)
         .filter((cell) => matchesLegendFilter(cell, legendFilter, selectedMetric))
         .filter((cell) => {
@@ -736,6 +825,7 @@ const LtePredictionLocationLayer = ({
           optimizedPointCount: 0,
           baselineSampleCount: 0,
           optimizedSampleCount: 0,
+          pciEntries: [],
         };
         cellBuckets.set(key, bucket);
       }
@@ -755,6 +845,18 @@ const LtePredictionLocationLayer = ({
         bucket.valueEntries.push({ value: point.value, sectorKey: point.sectorKey || null });
         if (variant === "baseline") bucket.baselineValues.push(point.value);
         if (variant === "optimized") bucket.optimizedValues.push(point.value);
+      }
+      const pointPci = getPointPci(point);
+      if (pointPci !== null) {
+        const signalValue = Number(point.rsrp ?? point.RSRP ?? point.reference_signal_power);
+        bucket.pciEntries.push({
+          pci: pointPci,
+          score: Number.isFinite(signalValue)
+            ? signalValue
+            : isPciMetric(selectedMetric)
+              ? null
+              : Number.isFinite(point.value) ? point.value : null,
+        });
       }
     }
 
@@ -798,6 +900,19 @@ const LtePredictionLocationLayer = ({
       }
 
       let aggregatedValue = aggregateFn(effectiveValues);
+      const scoredPcis = bucket.pciEntries.filter((entry) => Number.isFinite(entry.score));
+      const pciScores = new Map();
+      scoredPcis.forEach(({ pci, score }) => {
+        pciScores.set(pci, Math.max(pciScores.get(pci) ?? Number.NEGATIVE_INFINITY, score));
+      });
+      const pciCounts = new Map();
+      bucket.pciEntries.forEach(({ pci }) => pciCounts.set(pci, (pciCounts.get(pci) || 0) + 1));
+      const bestPci = pciScores.size > 0
+        ? [...pciScores.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0]
+        : pciCounts.size > 0
+          ? [...pciCounts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0]
+          : null;
+      if (isPciMetric(selectedMetric)) aggregatedValue = bestPci;
       let colorHex = Number.isFinite(aggregatedValue)
         ? resolveMetricColor(aggregatedValue)
         : "#6b7280";
@@ -847,6 +962,8 @@ const LtePredictionLocationLayer = ({
           [west, north],
         ],
         value: Number.isFinite(aggregatedValue) ? aggregatedValue : null,
+        pci: bestPci,
+        best_pci: bestPci,
         pointCount: bucket.pointCount,
         sampleCount: bucket.sampleCount,
         deltaCompare: isDeltaCompareCell,
@@ -882,6 +999,7 @@ const LtePredictionLocationLayer = ({
     deltaComparisonMode,
     externalGridCells,
     normalizedStoredGridOpacity,
+    pciColorOverrides,
     legendFilter,
   ]);
 

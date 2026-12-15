@@ -157,8 +157,14 @@ export const useLtePrediction = ({
         .map((item) => {
           const lat = Number(item?.latitude ?? item?.lat);
           const lng = Number(item?.longitude ?? item?.lon ?? item?.lng);
+          const rawPci = item?.pci ?? item?.PCI ?? item?.Pci ?? item?.physical_cell_id ??
+            item?.physicalCellId ?? item?.pci_or_psi ?? item?.best_pci ?? item?.bestPci;
+          const pci = rawPci == null || String(rawPci).trim() === "" ? Number.NaN : Number(rawPci);
+          const metricKey = String(metric || '').trim().toLowerCase();
 
-          let rawValue = item?.value;
+          let rawValue = metricKey === 'pci' || metricKey === 'best_pci'
+            ? pci
+            : item?.value;
 
           if (rawValue === undefined || rawValue === null) {
             // Check specifically for rsrp, rsrq, sinr keys common in these payloads
@@ -181,7 +187,14 @@ export const useLtePrediction = ({
             }
           }
 
-          const value = Number(rawValue);
+          const value = rawValue === null || rawValue === undefined || rawValue === ''
+            ? Number.NaN
+            : Number(rawValue);
+          const rawRsrp = item?.rsrp ?? item?.RSRP ?? item?.reference_signal_power ??
+            (metricKey === 'pci' || metricKey === 'best_pci' ? null : value);
+          const rsrp = rawRsrp === null || rawRsrp === undefined || rawRsrp === ''
+            ? null
+            : Number(rawRsrp);
           // Default to 1 if missing because predictions often don't have sample counts but DeckGL needs it
           const sampleCount = Number(item?.sampleCount ?? item?.sample_count ?? 1);
           const rowSiteId = String(item?.siteId ?? item?.site_id ?? item?.site ?? '').trim();
@@ -194,6 +207,10 @@ export const useLtePrediction = ({
             latitude: lat,
             longitude: lng,
             value: Number.isFinite(value) ? value : null,
+            pci: Number.isFinite(pci) ? pci : null,
+            PCI: Number.isFinite(pci) ? pci : null,
+            best_pci: Number.isFinite(pci) ? pci : null,
+            rsrp: Number.isFinite(rsrp) ? rsrp : null,
             sampleCount: Number.isFinite(sampleCount) ? sampleCount : 1,
             siteId: rowSiteId,
           };

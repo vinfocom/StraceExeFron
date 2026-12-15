@@ -699,6 +699,8 @@ const UnifiedMapSidebar = ({
   setMetric,
   coverageHoleFilters,
   setCoverageHoleFilters,
+  includePredictionInCoverageHoles = false,
+  setIncludePredictionInCoverageHoles,
   dataFilters,
   setDataFilters,
   siteFilters,
@@ -5272,6 +5274,16 @@ const UnifiedMapSidebar = ({
                   : null
               }
             >
+              <label className="flex items-center gap-2 py-1 text-[11px] text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={Boolean(includePredictionInCoverageHoles)}
+                  onChange={(event) => setIncludePredictionInCoverageHoles?.(event.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-500 bg-slate-800 accent-blue-500"
+                />
+                <span>Include Prediction</span>
+              </label>
+
               {/* RSRP */}
               <div className="flex items-center gap-3 py-1">
                 <Checkbox

@@ -2258,6 +2258,7 @@ const UnifiedMapView = () => {
   const [coverageHoleFilters, setCoverageHoleFilters] = useState(
     DEFAULT_COVERAGE_FILTERS,
   );
+  const [includePredictionInCoverageHoles, setIncludePredictionInCoverageHoles] = useState(false);
   const [dataFilters, setDataFilters] = useState(DEFAULT_DATA_FILTERS);
   const [siteFilters, setSiteFilters] = useState(DEFAULT_SITE_FILTERS);
   const [enableGrid, setEnableGrid] = useState(false);
@@ -5816,6 +5817,8 @@ const UnifiedMapView = () => {
           value: Number.isFinite(cell.value) ? cell.value : null,
           metric_value: Number.isFinite(cell.value) ? cell.value : null,
           rsrp: Number.isFinite(cell.value) ? cell.value : null,
+          pci: cell?.pci ?? cell?.PCI ?? cell?.Pci ?? cell?.best_pci ?? cell?.bestPci ?? null,
+          best_pci: cell?.best_pci ?? cell?.bestPci ?? cell?.pci ?? cell?.PCI ?? null,
           [selectedMetricKey]: Number.isFinite(cell.value) ? cell.value : null,
           deltaVariant: deltaClass,
           delta_class: deltaClass,
@@ -5894,6 +5897,14 @@ const UnifiedMapView = () => {
 
   const legendSelectedMetric = useMemo(
     () => {
+      const predictionPciView =
+        !isStoredGridOverlayVisible &&
+        (isDataPredictionMode ||
+          lteGridEnabled ||
+          (enableSiteToggle && selectedSites.length > 0) ||
+          sectorPredictionGridPoints.length > 0) &&
+        String(selectedMetric || "").trim().toLowerCase() === "pci";
+      if (predictionPciView) return "best_pci";
       if (!isStoredGridOverlayVisible) return selectedMetric;
       const normalizedVersion = String(
         deltaGridApiState?.storedGridVersion || storedGridVersion || sitePredictionVersion || "",
@@ -5904,6 +5915,11 @@ const UnifiedMapView = () => {
     },
     [
       isStoredGridOverlayVisible,
+      isDataPredictionMode,
+      lteGridEnabled,
+      enableSiteToggle,
+      selectedSites,
+      sectorPredictionGridPoints.length,
       selectedMetric,
       sitePredictionVersion,
       storedGridVersion,
@@ -5911,6 +5927,14 @@ const UnifiedMapView = () => {
     ],
   );
   const legendColorBy = useMemo(() => {
+    const predictionPciView =
+      !isStoredGridOverlayVisible &&
+      (isDataPredictionMode ||
+        lteGridEnabled ||
+        (enableSiteToggle && selectedSites.length > 0) ||
+        sectorPredictionGridPoints.length > 0) &&
+      ["pci", "best_pci"].includes(String(selectedMetric || "").trim().toLowerCase());
+    if (predictionPciView) return null;
     const isBestOperatorGridMode =
       ["best_operator", "operator_min", "operator_max"].includes(
         String(storedGridMetricMode || "").trim().toLowerCase(),
@@ -5920,7 +5944,17 @@ const UnifiedMapView = () => {
       return "nodebid";
     }
     return effectiveGridColorBy;
-  }, [isStoredGridOverlayVisible, storedGridMetricMode, effectiveGridColorBy, selectedMetric]);
+  }, [
+    isStoredGridOverlayVisible,
+    storedGridMetricMode,
+    effectiveGridColorBy,
+    selectedMetric,
+    isDataPredictionMode,
+    lteGridEnabled,
+    enableSiteToggle,
+    selectedSites,
+    sectorPredictionGridPoints.length,
+  ]);
 
   const handoverEligibleLogs = useMemo(
     () => (renderedLegendFilteredLocations || []).filter(shouldRenderLogOnMap),
@@ -8585,6 +8619,8 @@ const UnifiedMapView = () => {
         setMetric={setSelectedMetric}
         coverageHoleFilters={coverageHoleFilters}
         setCoverageHoleFilters={setCoverageHoleFilters}
+        includePredictionInCoverageHoles={includePredictionInCoverageHoles}
+        setIncludePredictionInCoverageHoles={setIncludePredictionInCoverageHoles}
         dataFilters={dataFilters}
         setDataFilters={setDataFilters}
         siteFilters={siteFilters}
@@ -8937,6 +8973,8 @@ const UnifiedMapView = () => {
                   mlGridSize={mlGridSize}
                   mlGridAggregation={mlGridAggregation}
                   legendFilter={legendFilter}
+                  coverageHoleFilters={coverageHoleFilters}
+                  applyCoverageHoleFilters={includePredictionInCoverageHoles}
                 />
               )}
 

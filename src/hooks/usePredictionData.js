@@ -71,7 +71,7 @@ export const usePredictionData = (projectId, selectedMetric, enabled = true) => 
     const cacheKey = makeProjectCacheKey({
       resource: 'unified-prediction-log',
       projectId,
-      variant: `schema2_${String(selectedMetric || 'rsrp').toLowerCase()}`,
+      variant: `schema3_${String(selectedMetric || 'rsrp').toLowerCase()}`,
     });
 
     if (!forceRefresh) {
@@ -82,7 +82,7 @@ export const usePredictionData = (projectId, selectedMetric, enabled = true) => 
         cached = null;
       }
       if (!isCurrent()) return;
-      if (cached?.cacheSchemaVersion === 2 && Array.isArray(cached?.locations) && typeof cached.complete === 'boolean') {
+      if (cached?.cacheSchemaVersion === 3 && Array.isArray(cached?.locations) && typeof cached.complete === 'boolean') {
         setLocations(cached.locations);
         setColorSettings(Array.isArray(cached?.colorSettings) ? cached.colorSettings : []);
         setHasFetched(true);
@@ -117,6 +117,7 @@ export const usePredictionData = (projectId, selectedMetric, enabled = true) => 
             ? res.Data.dataList
             : [];
         const colorSetting = Array.isArray(res.Data?.colorSetting) ? res.Data.colorSetting : [];
+        const selectedMetricKey = String(selectedMetric || 'rsrp').trim().toLowerCase();
 
         const formatted = rawData.map((pt) => {
           const lat = parseFloat(pt.lat ?? pt.latitude ?? pt.Lat);
@@ -145,11 +146,21 @@ export const usePredictionData = (projectId, selectedMetric, enabled = true) => 
             networkRaw;
           const technology = normalizeTechName(technologyRaw, band) || 'Unknown';
 
-          const rsrp = toFiniteNumber(pt.rsrp ?? pt.RSRP ?? pt.prm ?? pt.value);
+          const rsrp = toFiniteNumber(
+            pt.rsrp ?? pt.RSRP ??
+              (selectedMetricKey === 'pci' || selectedMetricKey === 'best_pci'
+                ? null
+                : pt.prm ?? pt.value),
+          );
           const rsrq = toFiniteNumber(pt.rsrq ?? pt.RSRQ);
           const sinr = toFiniteNumber(pt.sinr ?? pt.SINR);
-          const metricValue =
-            toFiniteNumber(pt.prm ?? pt.value ?? pt[selectedMetric]) ??
+          const pci = toFiniteNumber(
+            pt.pci ?? pt.PCI ?? pt.Pci ?? pt.physical_cell_id ?? pt.physicalCellId ??
+              pt.pci_or_psi ?? pt.best_pci ?? pt.bestPci,
+          );
+          const metricValue = selectedMetricKey === 'pci' || selectedMetricKey === 'best_pci'
+            ? pci
+            : toFiniteNumber(pt.prm ?? pt.value ?? pt[selectedMetric]) ??
             (selectedMetric === 'rsrp'
               ? rsrp
               : selectedMetric === 'rsrq'
@@ -168,6 +179,9 @@ export const usePredictionData = (projectId, selectedMetric, enabled = true) => 
             rsrp,
             rsrq,
             sinr,
+            pci,
+            PCI: pci,
+            best_pci: pci,
             prm: toFiniteNumber(pt.prm),
             provider,
             network: networkRaw || provider,
@@ -187,7 +201,7 @@ export const usePredictionData = (projectId, selectedMetric, enabled = true) => 
         setComplete(true);
         lastLoadedIdentityRef.current = requestIdentity;
         writeProjectSessionCache(cacheKey, {
-          cacheSchemaVersion: 2,
+          cacheSchemaVersion: 3,
           outcome: resultOutcome,
           complete: true,
           locations: formatted,
