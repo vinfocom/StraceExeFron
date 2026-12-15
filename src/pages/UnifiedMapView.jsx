@@ -88,9 +88,10 @@ import {
   getTechnologyColor,
   getProviderColor,
   generateColorFromHash,
+  getRegisteredColor,
 } from "@/utils/colorUtils";
 import { PolygonChecker as FastPolygonChecker } from "@/utils/polygonUtils";
-import { getMetricValueFromLog } from "@/utils/metrics";
+import { getMetricValueFromLog, getPciColor } from "@/utils/metrics";
 import { getNetworkLogType, isWifiNetworkLog } from "@/utils/networkLogType";
 import { shouldRenderLogOnMap } from "@/utils/mapEventRenderFilter";
 import {
@@ -3716,6 +3717,24 @@ const UnifiedMapView = () => {
         Number(data?.grid_size_meters ?? data?.gridSizeMeters) || requestedGridSize;
       const message = String(root?.Message ?? root?.message ?? "Grid analytics fetched.").trim();
       if (controller.signal.aborted || requestId !== storedGridAnalyticsRequestRef.current) return false;
+      const needsBestPciBackfill = grids.some((grid) => {
+        const baseline = grid?.baseline || {};
+        const optimized = grid?.optimized || {};
+        return (
+          (Number(baseline.point_count) > 0 && baseline.avg_pci != null && Number.isFinite(Number(baseline.avg_pci)) && baseline.best_pci_avg == null) ||
+          (Number(optimized.point_count) > 0 && optimized.avg_pci != null && Number.isFinite(Number(optimized.avg_pci)) && optimized.best_pci_avg == null)
+        );
+      });
+      const computeStore = computeStoreGridRef.current;
+      if (needsBestPciBackfill && computeStore && !autoComputedGridKeysRef.current.has(cacheKey)) {
+        autoComputedGridKeysRef.current.add(cacheKey);
+        setDeltaGridApiState((prev) => ({ ...prev, fetching: false }));
+        return computeStore({
+          showGridAfterCompute: true,
+          scenarioId: effectiveScenarioId,
+          technology: effectiveTechnology,
+        });
+      }
       const result = {
         gridsCount,
         grids,
@@ -3730,7 +3749,6 @@ const UnifiedMapView = () => {
       // written by a compute. A scenario that was just produced (or a technology
       // never computed for it) therefore has no stored grid, and the map showed
       // "0 grids". Compute it once and show it instead.
-      const computeStore = computeStoreGridRef.current;
       if (gridsCount === 0 && computeStore && !autoComputedGridKeysRef.current.has(cacheKey)) {
         autoComputedGridKeysRef.current.add(cacheKey);
         setDeltaGridApiState((prev) => ({ ...prev, fetching: false }));
@@ -4355,6 +4373,7 @@ const UnifiedMapView = () => {
       normalizedVersion === "optimised";
     const hasDeltaThresholds =
       Array.isArray(baseThresholds?.delta) && baseThresholds.delta.length > 0;
+    const isPciView = ["pci", "best_pci"].includes(metricKey);
     const expectedStoredGridSizeMeters = Math.max(
       5,
       Number(deltaGridApiState?.gridSizeMeters) ||
@@ -4365,6 +4384,13 @@ const UnifiedMapView = () => {
 
     const pickDiffValue = (row = {}) => {
       const diff = row?.difference || {};
+      if (isPciView) {
+        const baselinePci = pickBestPci(row?.baseline);
+        const optimizedPci = pickBestPci(row?.optimized);
+        return Number.isFinite(baselinePci) && Number.isFinite(optimizedPci)
+          ? (baselinePci === optimizedPci ? 0 : 1)
+          : null;
+      }
       if (metricKey === "rsrq") {
         return toFiniteNumber(diff?.[`diff_${metricMode}_rsrq`]);
       }
@@ -4376,6 +4402,7 @@ const UnifiedMapView = () => {
 
     const pickBaselineAvg = (row = {}) => {
       const base = row?.baseline || {};
+      if (isPciView) return pickBestPci(base);
       if (metricKey === "rsrq") return toFiniteNumber(base?.[`${metricMode}_rsrq`]);
       if (metricKey === "sinr" || metricKey === "snr") return toFiniteNumber(base?.[`${metricMode}_sinr`]);
       return toFiniteNumber(base?.[`${metricMode}_rsrp`]);
@@ -4383,9 +4410,28 @@ const UnifiedMapView = () => {
 
     const pickOptimizedAvg = (row = {}) => {
       const opt = row?.optimized || {};
+      if (isPciView) return pickBestPci(opt);
       if (metricKey === "rsrq") return toFiniteNumber(opt?.[`${metricMode}_rsrq`]);
       if (metricKey === "sinr" || metricKey === "snr") return toFiniteNumber(opt?.[`${metricMode}_sinr`]);
       return toFiniteNumber(opt?.[`${metricMode}_rsrp`]);
+    };
+
+    const pickPciMetrics = (metrics = {}) => ({
+      avg: toFiniteNumber(metrics?.avg_pci),
+      median: toFiniteNumber(metrics?.median_pci),
+      min: toFiniteNumber(metrics?.min_pci),
+      max: toFiniteNumber(metrics?.max_pci),
+    });
+
+    const pickBestPci = (metrics = {}) => {
+      const explicit = toFiniteNumber(metrics?.[`best_pci_${bestOperatorMode}`]);
+      if (Number.isInteger(explicit)) return explicit;
+      const values = ["avg_pci", "median_pci", "min_pci", "max_pci"]
+        .map((key) => toFiniteNumber(metrics?.[key]));
+      return values.every(Number.isFinite) && values.every((value) => value === values[0]) &&
+        Number.isInteger(values[0])
+        ? values[0]
+        : null;
     };
 
     const pickBestOperator = (row = {}, variant = "baseline") => {
@@ -4441,14 +4487,29 @@ const UnifiedMapView = () => {
 
         const baselineAvg = pickBaselineAvg(row);
         const optimizedAvg = pickOptimizedAvg(row);
+        const baselineBestPci = pickBestPci(row?.baseline);
+        const optimizedBestPci = pickBestPci(row?.optimized);
+        const baselinePciMetrics = pickPciMetrics(row?.baseline);
+        const optimizedPciMetrics = pickPciMetrics(row?.optimized);
+        const differencePciMetrics = {
+          avg: toFiniteNumber(row?.difference?.diff_avg_pci),
+          median: toFiniteNumber(row?.difference?.diff_median_pci),
+          min: toFiniteNumber(row?.difference?.diff_min_pci),
+          max: toFiniteNumber(row?.difference?.diff_max_pci),
+        };
         const difference = pickDiffValue(row);
         const baselineBestOperator = pickBestOperator(row, "baseline");
         const optimizedBestOperator = pickBestOperator(row, "optimized");
         const resolvedBestOperator = isOptimizedView
           ? optimizedBestOperator
           : baselineBestOperator;
+        const pciValue = isDeltaView
+          ? (optimizedBestPci ?? baselineBestPci)
+          : isOptimizedView ? optimizedBestPci : baselineBestPci;
 
-        const displayValue = isDeltaView
+        const displayValue = isPciView
+          ? pciValue
+          : isDeltaView
           ? Number.isFinite(difference)
             ? difference
             : null
@@ -4463,7 +4524,14 @@ const UnifiedMapView = () => {
         const rawBestOperator = String(resolvedBestOperator || "").trim();
         const normalizedBestOperator = normalizeProviderName(rawBestOperator) || null;
         const providerLabel = normalizedBestOperator || "Unknown";
-        const color = isBestOperatorGridMode
+        const color = isPciView
+          ? (() => {
+              const pciColor = Number.isFinite(pciValue)
+                ? getRegisteredColor("pci", pciValue) || getPciColor(pciValue)
+                : null;
+              return pciColor ? hexToRgbaArray(pciColor, 190) : [107, 114, 128, 190];
+            })()
+          : isBestOperatorGridMode
           ? normalizedBestOperator
             ? hexToRgbaArray(getProviderColor(normalizedBestOperator), 190)
             : hexToRgbaArray(generateColorFromHash(providerLabel), 190)
@@ -4490,6 +4558,14 @@ const UnifiedMapView = () => {
           deltaCompare: isDeltaView,
           baselineAvg: Number.isFinite(baselineAvg) ? baselineAvg : null,
           optimizedAvg: Number.isFinite(optimizedAvg) ? optimizedAvg : null,
+          baselinePciMetrics,
+          optimizedPciMetrics,
+          baselineBestPci,
+          optimizedBestPci,
+          pci: pciValue,
+          best_pci: pciValue,
+          differencePciMetrics,
+          pciMetrics: isOptimizedView ? optimizedPciMetrics : baselinePciMetrics,
           difference: Number.isFinite(difference) ? difference : null,
           baselinePointCount: Number(row?.baseline?.point_count || 0),
           optimizedPointCount: Number(row?.optimized?.point_count || 0),
@@ -4508,9 +4584,15 @@ const UnifiedMapView = () => {
         };
       })
       .filter(Boolean);
+    const visibleDeltaCells = renderedCells.filter(
+      (cell) =>
+        !cell.deltaCompare ||
+        !Number.isFinite(cell.difference) ||
+        Math.abs(cell.difference) > 1e-9,
+    );
 
     const cellsByBounds = new Map();
-    renderedCells.forEach((cell) => {
+    visibleDeltaCells.forEach((cell) => {
       const boundsKey = cell.polygon
         .flat()
         .map((value) => Number(value).toFixed(7))
@@ -5904,7 +5986,7 @@ const UnifiedMapView = () => {
           (enableSiteToggle && selectedSites.length > 0) ||
           sectorPredictionGridPoints.length > 0) &&
         String(selectedMetric || "").trim().toLowerCase() === "pci";
-      if (predictionPciView) return "best_pci";
+      if (predictionPciView || ["pci", "best_pci"].includes(String(selectedMetric || "").trim().toLowerCase())) return "best_pci";
       if (!isStoredGridOverlayVisible) return selectedMetric;
       const normalizedVersion = String(
         deltaGridApiState?.storedGridVersion || storedGridVersion || sitePredictionVersion || "",
@@ -5934,7 +6016,7 @@ const UnifiedMapView = () => {
         (enableSiteToggle && selectedSites.length > 0) ||
         sectorPredictionGridPoints.length > 0) &&
       ["pci", "best_pci"].includes(String(selectedMetric || "").trim().toLowerCase());
-    if (predictionPciView) return null;
+      if (predictionPciView || ["pci", "best_pci"].includes(String(selectedMetric || "").trim().toLowerCase())) return null;
     const isBestOperatorGridMode =
       ["best_operator", "operator_min", "operator_max"].includes(
         String(storedGridMetricMode || "").trim().toLowerCase(),
@@ -8780,6 +8862,14 @@ const UnifiedMapView = () => {
           sites={siteData}
           colorMode={siteLegendColorMode}
           isLoading={siteLoading}
+          dataReady={siteComplete || siteOutcome === "partial" || siteOutcome === "failed"}
+          scopeKey={JSON.stringify([
+            projectId,
+            siteToggle,
+            sitePredictionVersion,
+            sitePredictionScenarioId,
+            sessionIds,
+          ])}
           sitePredictionVersion={sitePredictionVersion}
           activeFilter={siteLegendFilter}
           onFilterChange={setSiteLegendFilter}

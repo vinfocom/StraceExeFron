@@ -25,7 +25,6 @@ const getPointPci = (point) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.floor(parsed) : null;
 };
-
 const AGGREGATION_METHODS = {
   median: (values) => {
     if (!Array.isArray(values) || values.length === 0) return null;
@@ -705,6 +704,16 @@ const LtePredictionLocationLayer = ({
           optimizedAvg: Number.isFinite(Number(cell?.optimizedAvg))
             ? Number(cell.optimizedAvg)
             : null,
+          pciMetrics: cell?.pciMetrics ?? null,
+          baselinePciMetrics: cell?.baselinePciMetrics ?? null,
+          optimizedPciMetrics: cell?.optimizedPciMetrics ?? null,
+          differencePciMetrics: cell?.differencePciMetrics ?? null,
+          baselineBestPci: cell?.baselineBestPci != null && Number.isFinite(Number(cell.baselineBestPci))
+            ? Number(cell.baselineBestPci)
+            : null,
+          optimizedBestPci: cell?.optimizedBestPci != null && Number.isFinite(Number(cell.optimizedBestPci))
+            ? Number(cell.optimizedBestPci)
+            : null,
           difference: cell?.difference != null && Number.isFinite(Number(cell.difference))
             ? Number(cell.difference)
             : null,
@@ -762,6 +771,11 @@ const LtePredictionLocationLayer = ({
               : [107, 114, 128, Math.round(190 * normalizedStoredGridOpacity)];
           })(),
         }))
+        .filter((cell) =>
+          !cell.deltaCompare ||
+          !Number.isFinite(cell.difference) ||
+          Math.abs(cell.difference) > METRIC_RANGE_EPSILON,
+        )
         .filter((cell) =>
           !applyCoverageHoleFilters || matchesCoverageHoleFilters(cell, coverageHoleFilters),
         )
@@ -950,6 +964,14 @@ const LtePredictionLocationLayer = ({
           aggregatedValue = null;
           colorHex = "#6b7280";
         }
+      }
+
+      if (
+        isDeltaCompareCell &&
+        Number.isFinite(difference) &&
+        Math.abs(difference) <= METRIC_RANGE_EPSILON
+      ) {
+        return;
       }
 
       cells.push({
@@ -1141,7 +1163,9 @@ const LtePredictionLocationLayer = ({
 
   const isHoveredGrid = hovered?.object?.kind === "grid";
   const isHoveredMlGrid = Boolean(hovered?.object?.isGridCell);
-  const hoveredMetricLabel = String(selectedMetric || "rsrp").toUpperCase();
+  const hoveredMetricLabel = isPciMetric(selectedMetric)
+    ? "Best PCI"
+    : String(selectedMetric || "rsrp").toUpperCase();
   const hoveredValue = Number.isFinite(hovered?.object?.value)
     ? hovered.object.value.toFixed(2)
     : "N/A";
@@ -1162,8 +1186,17 @@ const LtePredictionLocationLayer = ({
       {isHoveredGrid ? (
         hovered.object.deltaCompare ? (
           <>
-            <div>Baseline Avg: {Number.isFinite(hovered.object.baselineAvg) ? hovered.object.baselineAvg.toFixed(2) : "N/A"}</div>
-            <div>Optimized Avg: {Number.isFinite(hovered.object.optimizedAvg) ? hovered.object.optimizedAvg.toFixed(2) : "N/A"}</div>
+            {isPciMetric(selectedMetric) ? (
+              <>
+                <div>Baseline Best PCI: {Number.isFinite(hovered.object.baselineBestPci) ? hovered.object.baselineBestPci : "N/A"}</div>
+                <div>Optimized Best PCI: {Number.isFinite(hovered.object.optimizedBestPci) ? hovered.object.optimizedBestPci : "N/A"}</div>
+              </>
+            ) : (
+              <>
+                <div>Baseline Avg: {Number.isFinite(hovered.object.baselineAvg) ? hovered.object.baselineAvg.toFixed(2) : "N/A"}</div>
+                <div>Optimized Avg: {Number.isFinite(hovered.object.optimizedAvg) ? hovered.object.optimizedAvg.toFixed(2) : "N/A"}</div>
+              </>
+            )}
             {(hovered.object.baselineBestOperator || hovered.object.optimizedBestOperator) && (
               <>
                 <div>
@@ -1179,7 +1212,9 @@ const LtePredictionLocationLayer = ({
               </>
             )}
             <div className={Number(hovered.object.difference) >= 0 ? "text-emerald-700 font-semibold" : "text-red-700 font-semibold"}>
-              Difference (Opt - Base): {Number.isFinite(hovered.object.difference) ? hovered.object.difference.toFixed(2) : "N/A"}
+              {isPciMetric(selectedMetric)
+                ? `PCI Changed: ${Number.isFinite(hovered.object.difference) ? (hovered.object.difference === 0 ? "No" : "Yes") : "N/A"}`
+                : `Difference (Opt - Base): ${Number.isFinite(hovered.object.difference) ? hovered.object.difference.toFixed(2) : "N/A"}`}
             </div>
             <div className="text-[10px] text-slate-600">
               Points B/O: {hovered.object.baselinePointCount ?? 0}/{hovered.object.optimizedPointCount ?? 0}
@@ -1190,7 +1225,7 @@ const LtePredictionLocationLayer = ({
           </>
         ) : (
           <>
-            <div>Value: {hoveredValue}</div>
+            <div>{isPciMetric(selectedMetric) ? "Best PCI" : "Value"}: {isPciMetric(selectedMetric) && Number.isFinite(hovered.object.value) ? Math.round(hovered.object.value) : hoveredValue}</div>
             {hovered.object.bestOperator && (
               <div>
                 Best Operator ({String(hovered.object.bestOperatorMode || "avg").toUpperCase()}): {hovered.object.bestOperator}

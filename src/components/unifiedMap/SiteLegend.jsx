@@ -1,7 +1,8 @@
 // src/components/unifiedMap/SiteLegend.jsx
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { ChevronDown, TowerControl, Loader2, Layers } from "lucide-react";
+import { toast } from "react-toastify";
 import { 
   getProviderColor, 
   normalizeProviderName,
@@ -89,6 +90,44 @@ const formatBandLegendLabel = (band) => {
   return match ? match[1] : normalized;
 };
 
+const getSiteLegendColor = (site, colorMode, sitePredictionVersion, colorOverrides) => {
+  const mode = String(colorMode || "operator").trim().toLowerCase();
+  const variant = normalizeDeltaVariant(site?.deltaVariant ?? site?.delta_variant ?? "");
+  const isDeltaMode =
+    String(sitePredictionVersion || "").trim().toLowerCase() === "delta" ||
+    variant === "baseline" ||
+    variant === "optimized";
+
+  if (isDeltaMode) {
+    const deltaVariant = variant || "unknown";
+    const baseColor = deltaVariant === "baseline"
+      ? "#dc2626"
+      : deltaVariant === "optimized"
+        ? "#16a34a"
+        : "#9ca3af";
+    return colorOverrides[getColorOverrideKey("delta", deltaVariant)] || baseColor;
+  }
+
+  let value = "Unknown";
+  let baseColor = "#9ca3af";
+  if (mode === "pci") {
+    value = String(site?.pci ?? site?.PCI ?? site?.pci_or_psi ?? site?.physical_cell_id ?? "Unknown").trim() || "Unknown";
+    baseColor = getPciColor(value);
+  } else if (mode === "band") {
+    value = normalizeBandName(site?.band || site?.frequency_band || site?.Band || "Unknown");
+    baseColor = getBandColor(value);
+  } else if (mode === "technology") {
+    value = normalizeTechName(site?.tech || site?.technology || site?.Technology || "Unknown");
+    baseColor = getTechnologyColor(value);
+  } else {
+    value = normalizeProviderName(site?.network || site?.Network || site?.operator || "Unknown") || "Unknown";
+    baseColor = getProviderColor(value);
+  }
+
+  const itemMode = mode === "operator" ? "operator" : mode;
+  return colorOverrides[getColorOverrideKey(itemMode, value)] || baseColor;
+};
+
 export default function SiteLegend({
   enabled,
   sites = [],
@@ -99,10 +138,19 @@ export default function SiteLegend({
   onFilterChange = null,
   colorOverrides = {},
   onColorChange = null,
+  dataReady = false,
+  scopeKey = "",
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [openColorKey, setOpenColorKey] = useState(null);
   const [customColorValue, setCustomColorValue] = useState("");
+  const knownSitesRef = useRef({
+    scopeKey: null,
+    initialized: false,
+    awaitingScopeData: false,
+    sitesAtScopeChange: null,
+    ids: new Set(),
+  });
 
   const legendRows = useMemo(() => {
     if (!Array.isArray(sites) || sites.length === 0) return [];
@@ -215,6 +263,70 @@ export default function SiteLegend({
        return a.label.localeCompare(b.label);
     });
   }, [legendRows, colorMode, sitePredictionVersion, colorOverrides]);
+
+  useEffect(() => {
+    const tracker = knownSitesRef.current;
+    if (tracker.scopeKey !== scopeKey) {
+      tracker.scopeKey = scopeKey;
+      tracker.initialized = false;
+      tracker.awaitingScopeData = true;
+      tracker.sitesAtScopeChange = sites;
+      tracker.ids = new Set();
+      return;
+    }
+    if (!dataReady || isLoading || !Array.isArray(sites)) return;
+
+    const currentSites = new Map();
+    sites.forEach((site) => {
+      const id = readSiteId(site) || readLegendIdentityKey(site);
+      if (id && !currentSites.has(id)) currentSites.set(id, site);
+    });
+
+    if (tracker.awaitingScopeData && sites === tracker.sitesAtScopeChange) return;
+    tracker.awaitingScopeData = false;
+    tracker.sitesAtScopeChange = null;
+
+    if (!tracker.initialized) {
+      currentSites.forEach((_, id) => tracker.ids.add(id));
+      tracker.initialized = true;
+      return;
+    }
+
+    const addedSites = [];
+    currentSites.forEach((site, id) => {
+      if (tracker.ids.has(id)) return;
+      tracker.ids.add(id);
+      addedSites.push({ id, color: getSiteLegendColor(site, colorMode, sitePredictionVersion, colorOverrides) });
+    });
+
+    if (addedSites.length > 0) {
+      toast.info(
+        <div className="space-y-1">
+          <div className="font-semibold">
+            {addedSites.length === 1 ? "New site added" : `${addedSites.length} new sites added`}
+          </div>
+          {addedSites.slice(0, 6).map(({ id, color }) => (
+            <div key={id} className="flex items-center gap-2 text-sm">
+              <span className="h-3 w-3 shrink-0 rounded-sm border border-white/30" style={{ backgroundColor: color }} />
+              <span>{id}</span>
+            </div>
+          ))}
+          {addedSites.length > 6 && (
+            <div className="text-xs opacity-75">and {addedSites.length - 6} more</div>
+          )}
+        </div>,
+        { autoClose: 7000 },
+      );
+    }
+  }, [
+    sites,
+    isLoading,
+    dataReady,
+    scopeKey,
+    colorMode,
+    sitePredictionVersion,
+    colorOverrides,
+  ]);
 
   const handleItemClick = (item) => {
     if (typeof onFilterChange !== "function") return;
