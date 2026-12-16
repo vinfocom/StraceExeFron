@@ -4109,13 +4109,15 @@ const UnifiedMapSidebar = ({
                   </div>
                 )}
 
-                {enableDataToggle && (
                   <>
                     <ToggleRow
                       label="Grid View"
                       description="Aggregate logs into threshold-colored cells"
                       checked={Boolean(enableGrid)}
-                      onChange={setEnableGrid}
+                      onChange={(checked) => {
+                        if (checked) setEnableDataToggle?.(true);
+                        setEnableGrid?.(checked);
+                      }}
                       disabled={!canEnableGridView}
                       useSwitch={true}
                     />
@@ -4161,7 +4163,6 @@ const UnifiedMapSidebar = ({
                       </div>
                     )}
                   </>
-                )}
 
                 <ToggleRow
                   label="Sites"

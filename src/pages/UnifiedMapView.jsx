@@ -369,6 +369,25 @@ const HIDDEN_MAC_DETAIL_FIELDS = new Set([
 
 const SITE_OPERATOR_COLOR_PREFIX = "operator:";
 
+const getLatestStoredGridScenarioId = (options) => {
+  const rows = Array.isArray(options) ? options : [];
+  if (rows.length === 0) return null;
+
+  const latest = rows.reduce((current, candidate) => {
+    if (!current) return candidate;
+    const currentTime = Date.parse(String(current.created_at || ""));
+    const candidateTime = Date.parse(String(candidate.created_at || ""));
+    if (Number.isFinite(candidateTime) && !Number.isFinite(currentTime)) return candidate;
+    if (Number.isFinite(candidateTime) && Number.isFinite(currentTime)) {
+      return candidateTime > currentTime ? candidate : current;
+    }
+    return Number(candidate.scenario_id) > Number(current.scenario_id) ? candidate : current;
+  }, null);
+
+  const scenarioId = Number(latest?.scenario_id);
+  return Number.isFinite(scenarioId) && scenarioId > 0 ? scenarioId : null;
+};
+
 const normalizeStoredGridDeltaVariant = (value) => {
   const variant = String(value ?? "").trim().toLowerCase();
   if (variant === "optimised") return "optimized";
@@ -2356,9 +2375,12 @@ const UnifiedMapView = () => {
   const [storedGridScenarioOptions, setStoredGridScenarioOptions] = useState([]);
   const [storedGridTechnology, setStoredGridTechnology] = useState("ALL");
   // Bumped when a prediction finishes, so the scenario list is reloaded and
-  // the newest scenario is picked without refreshing the project.
+  // the result produced by that run is selected without refreshing the project.
   const [storedGridScenarioRefreshKey, setStoredGridScenarioRefreshKey] = useState(0);
-  const preferNewestStoredGridScenarioRef = useRef(false);
+  // Public scenario numbers are reusable 1..6 slots, not chronological IDs.
+  // Keep the exact completed-run ID across the asynchronous scenario refresh;
+  // selecting Math.max(options) can switch the map to an older run.
+  const preferredStoredGridScenarioRef = useRef(null);
   const handleUnifiedTechnologyChange = useCallback((nextTechnology) => {
     const values = Array.isArray(nextTechnology)
       ? nextTechnology
@@ -3346,7 +3368,7 @@ const UnifiedMapView = () => {
   hotspotPolygonCheckerRef.current = filteringPolygonChecker;
   hotspotPolygonLoadingRef.current = polygonLoading || (areaEnabled && areaLoading);
   const siteLayerPolygonFiltering = Boolean(enableSiteToggle && rawFilteringPolygons.length > 0);
-  const canEnableUnifiedGridView = hasFilteringPolygons;
+  const canEnableUnifiedGridView = Number(projectId) > 0;
 
   useEffect(() => {
     if (enableGrid && !canEnableUnifiedGridView) {
@@ -3862,17 +3884,23 @@ const UnifiedMapView = () => {
 
         if (cancelled) return;
         setStoredGridScenarioOptions(options);
-        const preferNewest = preferNewestStoredGridScenarioRef.current;
-        preferNewestStoredGridScenarioRef.current = false;
+        const preferredScenarioId = Number(preferredStoredGridScenarioRef.current);
+        const hasPreferredScenario =
+          Number.isFinite(preferredScenarioId) &&
+          preferredScenarioId > 0 &&
+          options.some((option) => option.scenario_id === preferredScenarioId);
+        if (hasPreferredScenario) {
+          preferredStoredGridScenarioRef.current = null;
+        }
         setStoredGridScenarioId((prev) => {
+          if (hasPreferredScenario) return preferredScenarioId;
           if (
-            !preferNewest &&
             Number.isFinite(Number(prev)) &&
             options.some((o) => o.scenario_id === Number(prev))
           ) {
             return Number(prev);
           }
-          return options.length > 0 ? Math.max(...options.map((option) => option.scenario_id)) : null;
+          return getLatestStoredGridScenarioId(options);
         });
       } catch {
         if (cancelled) return;
@@ -3969,9 +3997,7 @@ const UnifiedMapView = () => {
         currentScenarioId !== numericScenarioId &&
         options.some((option) => option.scenario_id === currentScenarioId)
           ? currentScenarioId
-          : options.length > 0
-            ? Math.max(...options.map((option) => option.scenario_id))
-            : null;
+          : getLatestStoredGridScenarioId(options);
 
       setStoredGridScenarioOptions(options);
       setStoredGridScenarioId(nextScenarioId);
@@ -4326,7 +4352,10 @@ const UnifiedMapView = () => {
       // New results: a grid that was auto-computed earlier is stale now.
       autoComputedGridKeysRef.current.clear();
       if (event?.detail?.kind === "optimized") {
-        preferNewestStoredGridScenarioRef.current = true;
+        const completedScenarioId = Number(event?.detail?.scenarioId);
+        if (Number.isFinite(completedScenarioId) && completedScenarioId > 0) {
+          preferredStoredGridScenarioRef.current = completedScenarioId;
+        }
       }
       setStoredGridScenarioRefreshKey((key) => key + 1);
       void (async () => {
@@ -7709,7 +7738,7 @@ const UnifiedMapView = () => {
   }, [drawnShapeAnalytics, preDrawingDisplayLocations, projectLogGridSizeMeters, ui.drawCellSizeMeters]);
 
   const handleMapSnapshot = useCallback(async () => {
-    if (!canEnableUnifiedGridView) {
+    if (!hasFilteringPolygons) {
       toast.warn("Raw filter polygon is required before taking a snapshot.");
       return;
     }
@@ -7879,7 +7908,7 @@ const UnifiedMapView = () => {
       console.error("Map snapshot failed:", error);
       toast.error("Failed to capture map snapshot.");
     }
-  }, [canEnableUnifiedGridView, project?.project_name, rawFilteringPolygons]);
+  }, [hasFilteringPolygons, project?.project_name, rawFilteringPolygons]);
 
   const reloadData = useCallback(() => {
     refetchColors();
