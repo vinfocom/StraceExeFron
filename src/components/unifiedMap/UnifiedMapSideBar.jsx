@@ -2528,7 +2528,20 @@ const UnifiedMapSidebar = ({
       const parsedScenarioId = Number(scenarioId);
       if (!Number.isFinite(parsedScenarioId) || parsedScenarioId <= 0) return;
 
-      const linkedSiteScenarioId = getLinkedSiteScenarioId(item);
+      // Site scenarios and stored grid scenarios share one number space: a
+      // manual run saves its grid under the site scenario's number, and a
+      // tilt recommendation saves its site rows under its grid scenario's
+      // number. So grid N is site N even when the row carries no explicit
+      // manual_site_prediction link (recommendation runs, or runs saved before
+      // the link was written) - merge them into one entry instead of listing
+      // "Scenario N" and the grid scenario N twice.
+      const explicitSiteScenarioId = getLinkedSiteScenarioId(item);
+      const linkedSiteScenarioId =
+        Number.isFinite(explicitSiteScenarioId) && explicitSiteScenarioId > 0
+          ? explicitSiteScenarioId
+          : optionsByKey.has(`site:${parsedScenarioId}`)
+            ? parsedScenarioId
+            : null;
       const linkedKey =
         Number.isFinite(linkedSiteScenarioId) && linkedSiteScenarioId > 0
           ? `site:${linkedSiteScenarioId}`
