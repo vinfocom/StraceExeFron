@@ -29,6 +29,9 @@ export const resolveMacDetailMetricKey = (fieldName) => {
   // "bler" match since its name is a superset ("..._bler_init").
   if (name.includes("bler_init")) return "mac_bler_init";
   if (name.includes("bler")) return "mac_bler";
+  // CQI and MCS are both discrete radio-quality indices; use the configured
+  // MAC MCS ranges for CQI so its map legend and coloring are range-based too.
+  if (name.includes("cqi")) return "mac_mcs";
   if (/(^|_)mcs(_|$)/.test(name)) return "mac_mcs";
   if (name.includes("retx")) return "mac_retx";
   if (/(^|_)rb(_|$)/.test(name)) return "mac_rb";
