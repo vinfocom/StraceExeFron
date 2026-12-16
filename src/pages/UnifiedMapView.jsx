@@ -3851,6 +3851,11 @@ const UnifiedMapView = () => {
             scenario_id: Number(row?.public_scenario_id ?? row?.publicScenarioId ?? row?.scenario_id ?? row?.id ?? 0),
             scenario_name: String(row?.scenario_name ?? row?.name ?? "").trim(),
             status: String(row?.status || "").trim(),
+            target_type: String(row?.target_type ?? row?.targetType ?? "").trim(),
+            target_id: String(row?.target_id ?? row?.targetId ?? "").trim(),
+            site_prediction_scenario_id: Number(
+              row?.site_prediction_scenario_id ?? row?.sitePredictionScenarioId ?? 0,
+            ) || null,
             created_at: row?.created_at || null,
           }))
           .filter((row) => Number.isFinite(row.scenario_id) && row.scenario_id > 0);
@@ -3944,6 +3949,11 @@ const UnifiedMapView = () => {
           scenario_id: Number(row?.public_scenario_id ?? row?.publicScenarioId ?? row?.scenario_id ?? row?.id ?? 0),
           scenario_name: String(row?.scenario_name ?? row?.name ?? "").trim(),
           status: String(row?.status || "").trim(),
+          target_type: String(row?.target_type ?? row?.targetType ?? "").trim(),
+          target_id: String(row?.target_id ?? row?.targetId ?? "").trim(),
+          site_prediction_scenario_id: Number(
+            row?.site_prediction_scenario_id ?? row?.sitePredictionScenarioId ?? 0,
+          ) || null,
           created_at: row?.created_at || null,
         }))
         .filter(

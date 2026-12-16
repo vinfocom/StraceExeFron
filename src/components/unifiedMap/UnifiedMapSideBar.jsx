@@ -2494,27 +2494,65 @@ const UnifiedMapSidebar = ({
     siteScenarioControlVisible || storedScenarioControlVisible;
 
   const unifiedScenarioOptions = useMemo(() => {
-    const optionsById = new Map();
-    const addOption = (item, scenarioId) => {
+    const optionsByKey = new Map();
+    const addSiteOption = (item, scenarioId) => {
       const parsedScenarioId = Number(scenarioId);
       if (!Number.isFinite(parsedScenarioId) || parsedScenarioId <= 0) return;
-      const current = optionsById.get(parsedScenarioId) || {
+      const key = `site:${parsedScenarioId}`;
+      optionsByKey.set(key, {
+        menu_key: key,
         scenario_id: parsedScenarioId,
+        site_scenario_id: parsedScenarioId,
+        grid_scenario_id: null,
         status: "",
-        scenario_name: "",
+        scenario_name: String(item?.scenario_name || "").trim(),
         renamable: false,
-      };
-      if (!current.status && item?.status) {
-        current.status = String(item.status).trim();
-      }
-      optionsById.set(parsedScenarioId, current);
+        source: "site",
+      });
+    };
+    const getLinkedSiteScenarioId = (item) => {
+      const explicit = Number(
+        item?.site_prediction_scenario_id ?? item?.sitePredictionScenarioId,
+      );
+      if (Number.isFinite(explicit) && explicit > 0) return explicit;
+
+      const targetType = String(item?.target_type || item?.targetType || "")
+        .trim()
+        .toLowerCase();
+      const targetId = String(item?.target_id || item?.targetId || "").trim();
+      if (!targetType.includes("manual_site_prediction")) return null;
+      const match = targetId.match(/site_prediction_scenario[_-](\d+)/i);
+      return match ? Number(match[1]) : null;
+    };
+    const addGridOption = (item, scenarioId) => {
+      const parsedScenarioId = Number(scenarioId);
+      if (!Number.isFinite(parsedScenarioId) || parsedScenarioId <= 0) return;
+
+      const linkedSiteScenarioId = getLinkedSiteScenarioId(item);
+      const linkedKey =
+        Number.isFinite(linkedSiteScenarioId) && linkedSiteScenarioId > 0
+          ? `site:${linkedSiteScenarioId}`
+          : null;
+      const key = linkedKey && optionsByKey.has(linkedKey) ? linkedKey : `grid:${parsedScenarioId}`;
+      const current = optionsByKey.get(key);
+      optionsByKey.set(key, {
+        ...(current || {}),
+        menu_key: key,
+        scenario_id: parsedScenarioId,
+        site_scenario_id: current?.site_scenario_id ?? linkedSiteScenarioId ?? null,
+        grid_scenario_id: parsedScenarioId,
+        status: String(item?.status || current?.status || "").trim(),
+        scenario_name: String(item?.scenario_name || current?.scenario_name || "").trim(),
+        renamable: true,
+        source: linkedKey ? "linked" : "grid",
+      });
     };
 
     if (siteScenarioControlVisible) {
       (Array.isArray(sitePredictionScenarioOptions)
         ? sitePredictionScenarioOptions
         : []
-      ).forEach((item) => addOption(item, item?.scenario_id));
+      ).forEach((item) => addSiteOption(item, item?.scenario_id));
     }
     if (storedScenarioControlVisible) {
       (Array.isArray(storedGridScenarioOptions)
@@ -2522,18 +2560,12 @@ const UnifiedMapSidebar = ({
         : []
       ).forEach((item) => {
         const scenarioId = getStoredGridPublicScenarioId(item);
-        addOption(item, scenarioId);
-        // Only optimized (stored grid) scenarios have a name that can be edited.
-        const option = optionsById.get(Number(scenarioId));
-        if (option) {
-          option.renamable = true;
-          if (item?.scenario_name) option.scenario_name = String(item.scenario_name).trim();
-        }
+        addGridOption(item, scenarioId);
       });
     }
 
-    return Array.from(optionsById.values()).sort(
-      (a, b) => a.scenario_id - b.scenario_id,
+    return Array.from(optionsByKey.values()).sort(
+      (a, b) => Number(a.scenario_id) - Number(b.scenario_id),
     );
   }, [
     getStoredGridPublicScenarioId,
@@ -2546,10 +2578,9 @@ const UnifiedMapSidebar = ({
   // The scenario's name exactly as saved (renamed or generated); "Scenario N"
   // only when it has no name. No "Scenario N - " prefix: after a rename the
   // user's name must show as typed.
-  const getUnifiedScenarioLabel = (scenarioId) => {
-    const option = unifiedScenarioOptions.find((item) => item.scenario_id === Number(scenarioId));
+  const getUnifiedScenarioLabel = (option) => {
     const name = String(option?.scenario_name || "").trim();
-    return name || `Scenario ${scenarioId}`;
+    return name || `Scenario ${option?.scenario_id}`;
   };
   const submitScenarioRename = (scenarioId) => {
     const name = renamingScenarioName.trim();
@@ -2559,12 +2590,29 @@ const UnifiedMapSidebar = ({
     setRenamingScenarioName("");
   };
 
-  const unifiedScenarioId =
-    siteScenarioControlVisible && Number(sitePredictionScenarioId) > 0
-      ? Number(sitePredictionScenarioId)
-      : storedScenarioControlVisible && Number(storedGridScenarioId) > 0
-        ? Number(storedGridScenarioId)
-        : null;
+  const selectedUnifiedScenario = useMemo(() => {
+    if (storedScenarioControlVisible && Number(storedGridScenarioId) > 0) {
+      const gridMatch = unifiedScenarioOptions.find(
+        (item) => Number(item?.grid_scenario_id) === Number(storedGridScenarioId),
+      );
+      if (gridMatch) return gridMatch;
+    }
+    if (siteScenarioControlVisible && Number(sitePredictionScenarioId) > 0) {
+      return (
+        unifiedScenarioOptions.find(
+          (item) => Number(item?.site_scenario_id) === Number(sitePredictionScenarioId),
+        ) || null
+      );
+    }
+    return null;
+  }, [
+    sitePredictionScenarioId,
+    siteScenarioControlVisible,
+    storedGridScenarioId,
+    storedScenarioControlVisible,
+    unifiedScenarioOptions,
+  ]);
+  const unifiedScenarioId = selectedUnifiedScenario?.scenario_id ?? null;
 
   const updateUnifiedScenarioMenuPosition = useCallback(() => {
     const trigger = unifiedScenarioTriggerRef.current;
@@ -2601,69 +2649,36 @@ const UnifiedMapSidebar = ({
   ]);
 
   const handleUnifiedScenarioChange = useCallback(
-    (nextScenarioId) => {
-      const parsedScenarioId = Number(nextScenarioId);
-      if (!Number.isFinite(parsedScenarioId) || parsedScenarioId <= 0) return;
-
-      if (
-        siteScenarioControlVisible &&
-        sitePredictionScenarioOptions.some(
-          (item) => Number(item?.scenario_id) === parsedScenarioId,
-        )
-      ) {
-        setSitePredictionScenarioId?.(parsedScenarioId);
+    (option) => {
+      const siteScenarioId = Number(option?.site_scenario_id);
+      const gridScenarioId = Number(option?.grid_scenario_id);
+      if (Number.isFinite(siteScenarioId) && siteScenarioId > 0) {
+        setSitePredictionScenarioId?.(siteScenarioId);
       }
-
-      if (
-        storedScenarioControlVisible &&
-        storedGridScenarioOptions.some(
-          (item) => getStoredGridPublicScenarioId(item) === parsedScenarioId,
-        )
-      ) {
-        handleStoredGridScenarioChange(parsedScenarioId);
+      if (Number.isFinite(gridScenarioId) && gridScenarioId > 0) {
+        handleStoredGridScenarioChange(gridScenarioId);
       }
     },
     [
-      getStoredGridPublicScenarioId,
       handleStoredGridScenarioChange,
       setSitePredictionScenarioId,
-      sitePredictionScenarioOptions,
-      siteScenarioControlVisible,
-      storedGridScenarioOptions,
-      storedScenarioControlVisible,
     ],
   );
 
   const handleUnifiedScenarioDelete = useCallback(
-    (scenarioId) => {
-      const parsedScenarioId = Number(scenarioId);
-      if (!Number.isFinite(parsedScenarioId) || parsedScenarioId <= 0) return;
-
-      if (
-        siteScenarioControlVisible &&
-        sitePredictionScenarioOptions.some(
-          (item) => Number(item?.scenario_id) === parsedScenarioId,
-        )
-      ) {
-        onDeleteSitePredictionScenario?.(parsedScenarioId);
+    (option) => {
+      const siteScenarioId = Number(option?.site_scenario_id);
+      const gridScenarioId = Number(option?.grid_scenario_id);
+      if (Number.isFinite(siteScenarioId) && siteScenarioId > 0) {
+        onDeleteSitePredictionScenario?.(siteScenarioId);
       }
-      if (
-        storedScenarioControlVisible &&
-        storedGridScenarioOptions.some(
-          (item) => getStoredGridPublicScenarioId(item) === parsedScenarioId,
-        )
-      ) {
-        onDeleteStoredGridScenario?.(parsedScenarioId);
+      if (Number.isFinite(gridScenarioId) && gridScenarioId > 0) {
+        onDeleteStoredGridScenario?.(gridScenarioId);
       }
     },
     [
-      getStoredGridPublicScenarioId,
       onDeleteSitePredictionScenario,
       onDeleteStoredGridScenario,
-      sitePredictionScenarioOptions,
-      siteScenarioControlVisible,
-      storedGridScenarioOptions,
-      storedScenarioControlVisible,
     ],
   );
 
@@ -5031,7 +5046,7 @@ const UnifiedMapSidebar = ({
                 >
                   <span className="truncate">
                     {Number.isFinite(Number(unifiedScenarioId)) && Number(unifiedScenarioId) > 0
-                      ? getUnifiedScenarioLabel(unifiedScenarioId)
+                      ? getUnifiedScenarioLabel(selectedUnifiedScenario)
                       : "No scenarios"}
                   </span>
                   <ChevronDown className="h-3.5 w-3.5 text-slate-300 shrink-0" />
@@ -5050,10 +5065,10 @@ const UnifiedMapSidebar = ({
                     {unifiedScenarioOptions.length > 0 ? (
                       unifiedScenarioOptions.map((item) => {
                         const scenarioId = Number(item.scenario_id);
-                        const isSelected = Number(unifiedScenarioId) === scenarioId;
+                        const isSelected = item.menu_key === selectedUnifiedScenario?.menu_key;
                         return (
                           <div
-                            key={`unified-scenario-${scenarioId}`}
+                            key={`unified-scenario-${item.menu_key}`}
                             className="flex items-center gap-1 border-b border-slate-800 px-2 py-1.5 last:border-b-0"
                           >
                             {renamingScenarioId === scenarioId ? (
@@ -5093,13 +5108,13 @@ const UnifiedMapSidebar = ({
                             <button
                               type="button"
                               onClick={() => {
-                                handleUnifiedScenarioChange(scenarioId);
+                                handleUnifiedScenarioChange(item);
                                 setStoredGridScenarioMenuOpen(false);
                               }}
-                              title={`Scenario ${scenarioId}: ${getUnifiedScenarioLabel(scenarioId)}`}
+                              title={`Scenario ${scenarioId}: ${getUnifiedScenarioLabel(item)}`}
                               className={`flex-1 truncate text-left text-xs ${isSelected ? "text-cyan-300" : "text-white"}`}
                             >
-                              {`${getUnifiedScenarioLabel(scenarioId)}${item.status ? ` (${item.status})` : ""}`}
+                              {`${getUnifiedScenarioLabel(item)}${item.status ? ` (${item.status})` : ""}`}
                             </button>
                             {item.renamable && onRenameStoredGridScenario && (
                               <button
@@ -5121,7 +5136,7 @@ const UnifiedMapSidebar = ({
                             )}
                             <button
                               type="button"
-                              onClick={() => handleUnifiedScenarioDelete(scenarioId)}
+                              onClick={() => handleUnifiedScenarioDelete(item)}
                               className="inline-flex h-6 w-6 items-center justify-center rounded bg-red-600/90 text-white hover:bg-red-500"
                               title={`Delete Scenario ${scenarioId}`}
                             >
