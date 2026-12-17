@@ -2603,7 +2603,28 @@ const UnifiedMapSidebar = ({
     setRenamingScenarioName("");
   };
 
+  // The entry the user last picked in the scenario menu. A scenario that was
+  // saved but not run yet has a site scenario and no stored grid, so picking
+  // it changes the site selection while the stored grid stays on the previous
+  // scenario (the stored-grid effect always keeps a grid that has results).
+  // Resolving the label from the grid first then showed the previous
+  // scenario even though Run used the new one. Prefer the picked entry while
+  // it still agrees with the current site/grid selection.
+  const [userSelectedScenarioKey, setUserSelectedScenarioKey] = useState(null);
+
   const selectedUnifiedScenario = useMemo(() => {
+    const pinned = userSelectedScenarioKey
+      ? unifiedScenarioOptions.find((item) => item?.menu_key === userSelectedScenarioKey)
+      : null;
+    if (pinned) {
+      const pinnedSiteId = Number(pinned.site_scenario_id);
+      const pinnedGridId = Number(pinned.grid_scenario_id);
+      const siteAgrees =
+        !(pinnedSiteId > 0) || pinnedSiteId === Number(sitePredictionScenarioId);
+      const gridAgrees =
+        !(pinnedGridId > 0) || pinnedGridId === Number(storedGridScenarioId);
+      if (siteAgrees && gridAgrees) return pinned;
+    }
     if (storedScenarioControlVisible && Number(storedGridScenarioId) > 0) {
       const gridMatch = unifiedScenarioOptions.find(
         (item) => Number(item?.grid_scenario_id) === Number(storedGridScenarioId),
@@ -2624,8 +2645,20 @@ const UnifiedMapSidebar = ({
     storedGridScenarioId,
     storedScenarioControlVisible,
     unifiedScenarioOptions,
+    userSelectedScenarioKey,
   ]);
   const unifiedScenarioId = selectedUnifiedScenario?.scenario_id ?? null;
+  // Picked a scenario that has no optimized results yet: the map can only
+  // still show the previous scenario's stored grid, so say so explicitly.
+  const selectedScenarioNotRunYet =
+    Boolean(selectedUnifiedScenario) &&
+    Number(selectedUnifiedScenario?.site_scenario_id) > 0 &&
+    !(Number(selectedUnifiedScenario?.grid_scenario_id) > 0);
+  const stillShownGridScenario = selectedScenarioNotRunYet
+    ? unifiedScenarioOptions.find(
+        (item) => Number(item?.grid_scenario_id) === Number(storedGridScenarioId),
+      ) || null
+    : null;
 
   const updateUnifiedScenarioMenuPosition = useCallback(() => {
     const trigger = unifiedScenarioTriggerRef.current;
@@ -2663,6 +2696,7 @@ const UnifiedMapSidebar = ({
 
   const handleUnifiedScenarioChange = useCallback(
     (option) => {
+      setUserSelectedScenarioKey(option?.menu_key ?? null);
       const siteScenarioId = Number(option?.site_scenario_id);
       const gridScenarioId = Number(option?.grid_scenario_id);
       if (Number.isFinite(siteScenarioId) && siteScenarioId > 0) {
@@ -5171,6 +5205,15 @@ const UnifiedMapSidebar = ({
               <p className="text-[10px] text-slate-500">
                 Used by the active optimized site or stored grid.
               </p>
+              {selectedScenarioNotRunYet && (
+                <p className="text-[10px] text-amber-400">
+                  {getUnifiedScenarioLabel(selectedUnifiedScenario)} has no optimized
+                  results yet. Run Optimized Prediction to create them
+                  {stillShownGridScenario
+                    ? `; the grid on the map is still ${getUnifiedScenarioLabel(stillShownGridScenario)}.`
+                    : "."}
+                </p>
+              )}
             </div>
           )}
 
