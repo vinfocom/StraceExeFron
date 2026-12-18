@@ -987,6 +987,21 @@ function UnifiedHeader({
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
+            <Button
+              
+              size="sm"
+              title="Show analytics"
+              className={`h-9 shrink-0 flex gap-1 items-center ${
+                showAnalytics
+                  ? "bg-red-600 hover:bg-red-500"
+                  : "bg-blue-600 hover:bg-blue-500"
+              } text-white`}
+            >
+            
+              <span className="hidden xl:inline">
+                Export
+              </span>
+            </Button>
 
             {activeQuickControl === "neighbors" && neighborLogsAvailable && (
               <div className="flex max-w-full flex-wrap items-center gap-2 bg-gray-700/80 rounded-lg px-3 py-1.5 border border-gray-600">
