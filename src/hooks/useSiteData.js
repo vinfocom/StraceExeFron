@@ -215,7 +215,7 @@ const nowMs = () =>
     ? performance.now()
     : Date.now();
 
-const fetchAllSitePredictionRows = async (params = {}, signal) => {
+export const fetchAllSitePredictionRows = async (params = {}, signal) => {
   const aggregatedRows = [];
   const seenRows = new Set();
   const totalStartMs = nowMs();

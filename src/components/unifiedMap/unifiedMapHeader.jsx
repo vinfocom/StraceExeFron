@@ -16,6 +16,7 @@ import {
   Eye,
   Trash2,
   Radio,
+  Download,
 } from "lucide-react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { mapViewApi } from "@/api/apiEndpoints";
@@ -25,6 +26,7 @@ import SiteUploadValidationDialog from "@/components/common/SiteUploadValidation
 import Spinner from "@/components/common/Spinner";
 import ProjectsDropdown from "../project/ProjectsDropdown";
 import DrawingControlsPanel from "../map/layout/DrawingControlsPanel";
+import PredictionExportDialog from "./PredictionExportDialog";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -145,6 +147,7 @@ function UnifiedHeader({
   storedGridOpacity = 0.55,
   setStoredGridOpacity,
   isRestoringFromStorage = false,
+  predictionExportContext,
 }) {
   const { user, logout } = useAuth();
   const { openSettings } = useSettingsDialog();
@@ -195,6 +198,7 @@ function UnifiedHeader({
   const [selectedFile, setSelectedFile] = useState(null);
   const [activeQuickControl, setActiveQuickControl] = useState(null);
   const [openImportDialog, setOpenImportDialog] = useState(false);
+  const [openExportDialog, setOpenExportDialog] = useState(false);
   // Import Site: "file" = upload CSV/XLSX, "project" = copy from another project.
   const [importMode, setImportMode] = useState("file");
   const [sourceProjects, setSourceProjects] = useState([]);
@@ -988,16 +992,14 @@ function UnifiedHeader({
               </DropdownMenu>
             )}
             <Button
-              
               size="sm"
-              title="Show analytics"
-              className={`h-9 shrink-0 flex gap-1 items-center ${
-                showAnalytics
-                  ? "bg-red-600 hover:bg-red-500"
-                  : "bg-blue-600 hover:bg-blue-500"
-              } text-white`}
+              title="Export prediction to PDF"
+              aria-label="Export prediction to PDF"
+              disabled={!effectiveProjectId}
+              onClick={() => setOpenExportDialog(true)}
+              className="h-9 shrink-0 flex gap-1 items-center bg-blue-600 hover:bg-blue-500 text-white"
             >
-            
+              <Download className="h-4 w-4" />
               <span className="hidden xl:inline">
                 Export
               </span>
@@ -1272,6 +1274,14 @@ function UnifiedHeader({
         </Dialog>
 
         <SiteUploadValidationDialog message={siteValidationMessage} onClose={() => setSiteValidationMessage("")} />
+
+        <PredictionExportDialog
+          open={openExportDialog}
+          onOpenChange={setOpenExportDialog}
+          projectId={effectiveProjectId}
+          projectName={project?.project_name}
+          context={predictionExportContext}
+        />
 
         <ProjectsDropdown currentProjectId={effectiveProjectId} />
 

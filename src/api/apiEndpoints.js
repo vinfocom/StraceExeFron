@@ -1375,6 +1375,21 @@ export const newPdfReportApi = {
     }),
 };
 
+// PDF of the predicted grid (baseline / scenarios), tools/prediction_export in Python.
+export const predictionExportApi = {
+  generate: (payload) =>
+    pythonApi.post("/api/prediction-export/generate", payload, { timeout: 300000 }),
+  getStatus: (exportId) =>
+    pythonApi.get(`/api/prediction-export/status/${encodeURIComponent(exportId)}`, { timeout: 60000 }),
+  cancel: (exportId) =>
+    pythonApi.post(`/api/prediction-export/cancel/${encodeURIComponent(exportId)}`, {}, { timeout: 30000 }),
+  download: (exportId) =>
+    pythonApi.get(`/api/prediction-export/download/${encodeURIComponent(exportId)}`, {
+      responseType: "blob",
+      timeout: 600000,
+    }),
+};
+
 export const pptReportApi = {
   generate: (payload) =>
     pythonApi.post("/api/ppt-report/generate", payload, { timeout: 30 * 60 * 1000 }),

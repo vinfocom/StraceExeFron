@@ -3241,6 +3241,30 @@ const UnifiedMapView = () => {
     });
   }, [editedProjectPolygons, polygons]);
 
+  // What the stored grid on the map currently uses; the header's PDF export
+  // starts from the same ranges, technology and grid size.
+  const predictionExportContext = useMemo(
+    () => ({
+      thresholds: resolveThresholdsForTechnologies(dataFilters?.technologies || []),
+      polygons: effectiveProjectPolygons,
+      technology: storedGridTechnology,
+      version: storedGridVersion,
+      scenarioId: storedGridScenarioId,
+      gridSize: lteGridSizeMeters,
+      opacity: storedGridOpacity,
+    }),
+    [
+      resolveThresholdsForTechnologies,
+      dataFilters?.technologies,
+      effectiveProjectPolygons,
+      storedGridTechnology,
+      storedGridVersion,
+      storedGridScenarioId,
+      lteGridSizeMeters,
+      storedGridOpacity,
+    ],
+  );
+
   const rawFilteringPolygons = useMemo(
     () => [
       ...(effectiveProjectPolygons ? effectiveProjectPolygons : []),
@@ -8574,6 +8598,7 @@ const UnifiedMapView = () => {
         storedGridOpacity={storedGridOpacity}
         setStoredGridOpacity={setStoredGridOpacity}
         isRestoringFromStorage={isRestoringFromStorage}
+        predictionExportContext={predictionExportContext}
       />
 
       {showAnalytics && (
