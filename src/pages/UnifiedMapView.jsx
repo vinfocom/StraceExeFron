@@ -2077,6 +2077,12 @@ const UnifiedMapView = () => {
   const [sitePredictionScenarioId, setSitePredictionScenarioId] = useState(null);
   const [sitePredictionScenarioOptions, setSitePredictionScenarioOptions] = useState([]);
   const [siteScenarioListRevision, setSiteScenarioListRevision] = useState(0);
+  const [coverageScenario, setCoverageScenario] = useState(null);
+  const selectCoverageScenario = useCallback((gridScenarioId, siteScenarioId = gridScenarioId) => {
+    if (!Number.isSafeInteger(gridScenarioId) || gridScenarioId <= 0) return;
+    setCoverageScenario({ projectId, gridScenarioId, siteScenarioId });
+  }, [projectId]);
+  const projectCoverageScenario = coverageScenario?.projectId === projectId ? coverageScenario : null;
   const [modeMethod, setModeMethod] = useState("Operator");
   const [siteLabelField, setSiteLabelField] = useState("none");
   const [showSiteMarkers, setShowSiteMarkers] = useState(true);
@@ -2519,6 +2525,7 @@ const UnifiedMapView = () => {
 
     setUnifiedSitePredictionVersion("updated");
     setSitePredictionScenarioId(scenarioId);
+    selectCoverageScenario(scenarioId);
     setSitePredictionScenarioOptions((prev) => {
       const current = Array.isArray(prev) ? prev : [];
       const exists = current.some((item) => Number(item?.scenario_id) === scenarioId);
@@ -2544,7 +2551,7 @@ const UnifiedMapView = () => {
 
       return next.sort((a, b) => Number(a?.scenario_id) - Number(b?.scenario_id));
     });
-  }, [setUnifiedSitePredictionVersion]);
+  }, [selectCoverageScenario, setUnifiedSitePredictionVersion]);
 
   useEffect(() => {
     const numericProjectId = Number(projectId);
@@ -3857,6 +3864,9 @@ const UnifiedMapView = () => {
     storedGridAnalyticsCacheRef.current.clear();
     setStoredGridScenarioOptions([]);
     setStoredGridScenarioId(null);
+    setSitePredictionScenarioOptions([]);
+    setSitePredictionScenarioId(null);
+    setCoverageScenario(null);
   }, [projectId]);
 
   useEffect(() => {
@@ -3924,7 +3934,9 @@ const UnifiedMapView = () => {
           ) {
             return Number(prev);
           }
-          return getLatestStoredGridScenarioId(options);
+          return options.some((option) => option.scenario_id === 1)
+            ? 1
+            : getLatestStoredGridScenarioId(options);
         });
       } catch {
         if (cancelled) return;
@@ -4051,16 +4063,6 @@ const UnifiedMapView = () => {
   }, [projectId, storedGridScenarioId, storedGridVersion, handleDeltaGridFetchStored]);
 
   useEffect(() => {
-    const normalizedSiteVersion = String(sitePredictionVersion || "original").trim().toLowerCase();
-    // Both "updated" (Optimized) and "delta" fetch an optimized scenario; only
-    // "original" (Baseline, fixed) has no scenario.
-    if (normalizedSiteVersion !== "updated" && normalizedSiteVersion !== "delta") {
-      setSitePredictionScenarioId(null);
-      return;
-    }
-  }, [sitePredictionVersion, sitePredictionScenarioId]);
-
-  useEffect(() => {
     const shouldLoadScenarioOptions =
       enableSiteToggle &&
       String(siteToggle || "").toLowerCase() === "cell";
@@ -4104,7 +4106,8 @@ const UnifiedMapView = () => {
             if (Number.isFinite(parsed) && parsed > 0 && options.some((o) => o.scenario_id === parsed)) {
               return parsed;
             }
-            return options[options.length - 1].scenario_id;
+            return options.find((option) => option.scenario_id === 1)?.scenario_id ??
+              options[options.length - 1].scenario_id;
           });
           return;
         }
@@ -8692,6 +8695,11 @@ const UnifiedMapView = () => {
             isDeltaSiteGridMode={isDeltaSiteGridMode}
             deltaGridScope={deltaGridScope}
             storedGridMetricMode={storedGridMetricMode}
+            comparisonGridScenarioId={projectCoverageScenario?.gridScenarioId}
+            comparisonSiteScenarioId={projectCoverageScenario?.siteScenarioId}
+            storedGridTechnology={storedGridTechnology}
+            storedGridUpdatedAt={deltaGridApiState.lastUpdatedAt}
+            siteScenarioListRevision={siteScenarioListRevision}
             conditionLogsLocations={legendLogs}
             conditionSectorLocations={finalDisplayLocations}
             gridViewEnabled={isUnifiedGridView}
@@ -8739,6 +8747,7 @@ const UnifiedMapView = () => {
         sitePredictionScenarioId={sitePredictionScenarioId}
         setSitePredictionScenarioId={setSitePredictionScenarioId}
         sitePredictionScenarioOptions={sitePredictionScenarioOptions}
+        onOptimizationScenarioChange={selectCoverageScenario}
         onDeleteSitePredictionScenario={handleDeleteSitePredictionScenario}
         showSessionNeighbors={showSessionNeighbors}
         setShowSessionNeighbors={setShowSessionNeighbors}

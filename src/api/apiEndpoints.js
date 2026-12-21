@@ -1531,6 +1531,33 @@ export const adminApi = {
   userResetPassword: (data) => api.post("/Admin/UserResetPassword", data),
   changePassword: (data) => api.post("/Admin/ChangePassword", data),
   getSessions: (params = {}) => api.get("/Admin/GetSessions", { params }),
+  getSessionVideoTesting: async (sessionIds) => {
+    const batches = [];
+    // Keep requests for large projects within URL length limits.
+    const batchSize = 100;
+    for (let start = 0; start < sessionIds.length; start += batchSize) {
+      batches.push(sessionIds.slice(start, start + batchSize));
+    }
+
+    const results = await Promise.all(batches.map(async (ids) => {
+      try {
+        const response = await api.get("/Admin/GetSessionVideoTesting", {
+          params: { sessionIds: ids.join(",") },
+        });
+        if (response?.Status !== 1 || !Array.isArray(response.Data)) {
+          throw new Error(response?.Message || "Invalid video test response.");
+        }
+        return response.Data;
+      } catch (error) {
+        if (error?.status === 404 && error.data?.Message === "Session not found.") {
+          return [];
+        }
+        throw error;
+      }
+    }));
+
+    return results.flat();
+  },
   getAllNetworkLogs: (params) =>
     api.get("/Admin/GetAllNetworkLogs", { params }),
   deleteSession: (sessionId) =>

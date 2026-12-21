@@ -32,6 +32,7 @@ const METRIC_COLORS = {
 };
 
 const toFiniteNumber = (value) => {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 };
@@ -191,8 +192,8 @@ const buildCdfData = (baselineValues = [], optimizedValues = [], points = 60) =>
     return [
       {
         value: minValue,
-        baseline: base.length ? 100 : 0,
-        optimized: opt.length ? 100 : 0,
+        baseline: base.length ? 100 : null,
+        optimized: opt.length ? 100 : null,
       },
     ];
   }
@@ -201,12 +202,12 @@ const buildCdfData = (baselineValues = [], optimizedValues = [], points = 60) =>
   const step = (maxValue - minValue) / totalPoints;
   const computePercent = (values, threshold) =>
     values.length === 0
-      ? 0
-      : (values.reduce((count, value) => count + (value >= threshold ? 1 : 0), 0) / values.length) * 100;
+      ? null
+      : (values.reduce((count, value) => count + (value <= threshold ? 1 : 0), 0) / values.length) * 100;
 
   const result = [];
   for (let idx = 0; idx <= totalPoints; idx += 1) {
-    const x = minValue + step * idx;
+    const x = idx === totalPoints ? maxValue : minValue + step * idx;
     result.push({
       value: x,
       baseline: computePercent(base, x),
@@ -275,6 +276,7 @@ const matchThresholdRange = (value, ranges = []) => {
   if (!Number.isFinite(value) || !Array.isArray(ranges) || ranges.length === 0) return null;
   for (let i = 0; i < ranges.length; i += 1) {
     const current = ranges[i];
+    if (current.min === current.max && value === current.min) return current;
     const isLast = i === ranges.length - 1;
     if (value >= current.min && (isLast ? value <= current.max : value < current.max)) {
       return current;
@@ -283,31 +285,6 @@ const matchThresholdRange = (value, ranges = []) => {
   if (value < ranges[0].min) return ranges[0];
   if (value > ranges[ranges.length - 1].max) return ranges[ranges.length - 1];
   return null;
-};
-
-const classifyDeltaQuality = (label = "", value = null) => {
-  const normalizedLabel = String(label || "").trim().toLowerCase();
-  if (
-    normalizedLabel.includes("bad") ||
-    normalizedLabel.includes("very poor") ||
-    normalizedLabel.includes("worst")
-  ) {
-    return "bad";
-  }
-  if (normalizedLabel.includes("poor")) return "poor";
-  if (
-    normalizedLabel.includes("better") ||
-    normalizedLabel.includes("good") ||
-    normalizedLabel.includes("excellent") ||
-    normalizedLabel.includes("improv")
-  ) {
-    return "better";
-  }
-  if (Number.isFinite(value)) {
-    if (value > 0) return "better";
-    if (value < 0) return "poor";
-  }
-  return "neutral";
 };
 
 const formatMetricLabel = (metric, metricLabels = {}) => {
@@ -329,23 +306,26 @@ const formatMetricLabel = (metric, metricLabels = {}) => {
   return normalized.replace(/_/g, " ").toUpperCase();
 };
 
-const extractGridAnalyticsEnvelope = (response) => {
-  const root =
-    response?.data && typeof response.data === "object" ? response.data : response || {};
-  const data =
-    root?.Data && typeof root.Data === "object"
-      ? root.Data
-      : root?.data && typeof root.data === "object"
-        ? root.data
-        : null;
+const readCoverageResponse = (response) => {
+  const root = response?.data?.Status != null || response?.data?.status != null
+    ? response.data
+    : response;
+  const message = String(root?.Message ?? root?.message ?? "").trim();
+  const data = root?.Data ?? root?.data ?? null;
+  if (Number(root?.Status ?? root?.status) === 0) {
+    throw new Error(message || "Coverage analysis request failed.");
+  }
+  return { data, message };
+};
 
+const extractGridAnalyticsEnvelope = (response) => {
+  const { data, message } = readCoverageResponse(response);
   const gridSizeMeters = toFiniteNumber(data?.grid_size_meters ?? data?.gridSizeMeters);
   const totalGridsWithData = toFiniteNumber(
     data?.total_grids_with_data ?? data?.totalGridsWithData,
   );
   return {
-    status: Number(root?.Status ?? root?.status ?? 0),
-    message: String(root?.Message ?? root?.message ?? "").trim(),
+    message,
     grids: Array.isArray(data?.grids) ? data.grids : [],
     gridSizeMeters: Number.isFinite(gridSizeMeters) ? gridSizeMeters : null,
     totalGridsWithData: Number.isFinite(totalGridsWithData)
@@ -355,48 +335,26 @@ const extractGridAnalyticsEnvelope = (response) => {
 };
 
 const extractCoverageSummaryEnvelope = (response) => {
-  const root =
-    response?.data && typeof response.data === "object" ? response.data : response || {};
-  const data =
-    root?.Data && typeof root.Data === "object"
-      ? root.Data
-      : root?.data && typeof root.data === "object"
-        ? root.data
-        : null;
-
-  const toCount = (value) => {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-  };
+  const { data, message } = readCoverageResponse(response);
+  if (!data) return { message, data: null };
 
   return {
-    status: Number(root?.Status ?? root?.status ?? 0),
-    message: String(root?.Message ?? root?.message ?? "").trim(),
-    projectId: Number(data?.project_id ?? data?.projectId) || null,
-    baselineTotalRows: toCount(data?.baseline_total_rows ?? data?.baselineTotalRows),
-    optimizedTotalRows: toCount(data?.optimized_total_rows ?? data?.optimizedTotalRows),
-    matchedOptimizedRows: toCount(
-      data?.matched_optimized_rows ?? data?.matchedOptimizedRows,
-    ),
-    changedRowCount: toCount(data?.changed_row_count ?? data?.changedRowCount),
-    unchangedRowCount: toCount(data?.unchanged_row_count ?? data?.unchangedRowCount),
-    changedSectorCount: toCount(data?.changed_sector_count ?? data?.changedSectorCount),
-    fieldChanges: Array.isArray(data?.field_changes)
-      ? data.field_changes
-      : Array.isArray(data?.fieldChanges)
-        ? data.fieldChanges
-        : [],
-    changedSectors: Array.isArray(data?.changed_sectors)
-      ? data.changed_sectors
-      : Array.isArray(data?.changedSectors)
-        ? data.changedSectors
-        : [],
+    message,
+    data: {
+      baselineTotalRows: toFiniteNumber(data.baseline_total_rows ?? data.baselineTotalRows),
+      optimizedTotalRows: toFiniteNumber(data.optimized_total_rows ?? data.optimizedTotalRows),
+      matchedOptimizedRows: toFiniteNumber(data.matched_optimized_rows ?? data.matchedOptimizedRows),
+      changedRowCount: toFiniteNumber(data.changed_row_count ?? data.changedRowCount),
+      changedSectorCount: toFiniteNumber(data.changed_sector_count ?? data.changedSectorCount),
+      changedSectors: data.changed_sectors ?? data.changedSectors,
+    },
   };
 };
 
 const normalizeStoredMetricMode = (mode) => {
   const normalized = String(mode || "avg").trim().toLowerCase();
-  if (normalized === "median" || normalized === "max" || normalized === "min") return normalized;
+  if (normalized === "operator_min" || normalized === "min") return "min";
+  if (normalized === "operator_max" || normalized === "max") return "max";
   return "avg";
 };
 
@@ -561,6 +519,11 @@ export const ConditionLogsTab = ({
   isCellSiteGridMode = false,
   isDeltaSiteGridMode = false,
   storedGridMetricMode = "avg",
+  comparisonGridScenarioId = 1,
+  comparisonSiteScenarioId = comparisonGridScenarioId,
+  storedGridTechnology = "ALL",
+  storedGridUpdatedAt = null,
+  siteScenarioListRevision = 0,
   viewport = null,
   expanded = false,
   metricLabels = {},
@@ -587,12 +550,16 @@ export const ConditionLogsTab = ({
       Number(projectId) > 0,
     [isCellSiteGridMode, isDeltaSiteGridMode, projectId],
   );
+  const storedCoverageMetric = selectedMetricLower === "snr"
+    ? "sinr"
+    : ["rsrp", "rsrq", "sinr"].includes(selectedMetricLower) ? selectedMetricLower : "rsrp";
   const [storedGridState, setStoredGridState] = useState({
     loading: false,
     status: "idle",
     error: "",
     message: "",
     grids: [],
+    hasComparisonGrid: false,
     requestedGridSize: null,
     gridSizeMeters: null,
     totalGridsWithData: 0,
@@ -606,6 +573,7 @@ export const ConditionLogsTab = ({
         error: "",
         message: "",
         grids: [],
+        hasComparisonGrid: false,
         requestedGridSize: null,
         gridSizeMeters: null,
         totalGridsWithData: 0,
@@ -616,7 +584,7 @@ export const ConditionLogsTab = ({
 
     const normalizedProjectId = Number(projectId);
     const requestedGridSize = Math.max(5, Number(lteGridSizeMeters) || 50);
-    let cancelled = false;
+    const controller = new AbortController();
 
     const loadStoredGridAnalytics = async () => {
       setStoredGridState((prev) => ({
@@ -625,51 +593,53 @@ export const ConditionLogsTab = ({
         status: "fetching",
         error: "",
         message: "",
+        grids: [],
+        hasComparisonGrid: false,
+        gridSizeMeters: null,
+        totalGridsWithData: 0,
         requestedGridSize,
       }));
 
       try {
-        let parsed = null;
-        const maxAttempts = 1;
-        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-          const response = await gridAnalyticsApi.getGridAnalytics({
+        const response = await gridAnalyticsApi.getGridAnalytics({
+          projectId: normalizedProjectId,
+          version: "delta",
+          scenario_id: comparisonGridScenarioId,
+          technology: storedGridTechnology,
+        }, { signal: controller.signal });
+        let parsed = extractGridAnalyticsEnvelope(response);
+        if (controller.signal.aborted) return;
+
+        const hasComparisonGrid = parsed.grids.length > 0;
+        if (!hasComparisonGrid) {
+          const baselineResponse = await gridAnalyticsApi.getGridAnalytics({
             projectId: normalizedProjectId,
-          });
-          parsed = extractGridAnalyticsEnvelope(response);
+            version: "original",
+            technology: storedGridTechnology,
+          }, { signal: controller.signal });
+          if (controller.signal.aborted) return;
 
-          const shouldRetry =
-            parsed.grids.length === 0 &&
-            /call computeandstoregridanalytics first|table does not exist|no stored grid analytics found/i.test(
-              parsed.message,
-            );
-
-          if (!shouldRetry) break;
-          await new Promise((resolve) => setTimeout(resolve, 1200));
+          const baseline = extractGridAnalyticsEnvelope(baselineResponse);
+          parsed = {
+            ...baseline,
+            grids: baseline.grids.map((grid) => ({ ...grid, optimized: null, difference: null })),
+          };
         }
-
-        if (cancelled) return;
 
         setStoredGridState({
           loading: false,
           status: "ready",
           error: "",
-          message: String(parsed?.message || "").trim(),
-          grids: Array.isArray(parsed?.grids) ? parsed.grids : [],
+          message: parsed.message,
+          grids: parsed.grids,
+          hasComparisonGrid,
           requestedGridSize,
-          gridSizeMeters:
-            Number.isFinite(Number(parsed?.gridSizeMeters))
-              ? Number(parsed.gridSizeMeters)
-              : requestedGridSize,
-          totalGridsWithData:
-            Number.isFinite(Number(parsed?.totalGridsWithData))
-              ? Number(parsed.totalGridsWithData)
-              : Array.isArray(parsed?.grids)
-                ? parsed.grids.length
-                : 0,
+          gridSizeMeters: parsed.gridSizeMeters ?? requestedGridSize,
+          totalGridsWithData: parsed.totalGridsWithData ?? parsed.grids.length,
           lastUpdatedAt: new Date().toISOString(),
         });
       } catch (error) {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setStoredGridState((prev) => ({
           ...prev,
           loading: false,
@@ -685,10 +655,15 @@ export const ConditionLogsTab = ({
 
     void loadStoredGridAnalytics();
 
-    return () => {
-      cancelled = true;
-    };
-  }, [shouldUseStoredGridAnalytics, projectId, lteGridSizeMeters]);
+    return () => controller.abort();
+  }, [
+    shouldUseStoredGridAnalytics,
+    projectId,
+    lteGridSizeMeters,
+    comparisonGridScenarioId,
+    storedGridTechnology,
+    storedGridUpdatedAt,
+  ]);
 
   const [coverageSummaryState, setCoverageSummaryState] = useState({
     loading: false,
@@ -725,7 +700,7 @@ export const ConditionLogsTab = ({
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
 
     const loadCoverageSummary = async () => {
       setCoverageSummaryState((prev) => ({
@@ -733,25 +708,29 @@ export const ConditionLogsTab = ({
         loading: true,
         status: "fetching",
         error: "",
+        message: "",
+        data: null,
       }));
 
       try {
         const response = await gridAnalyticsApi.getCoverageOptimizationSummary({
           projectId: normalizedProjectId,
-        });
+          version: "delta",
+          scenario_id: comparisonSiteScenarioId,
+        }, { signal: controller.signal });
         const parsed = extractCoverageSummaryEnvelope(response);
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
 
         setCoverageSummaryState({
           loading: false,
           status: "ready",
           error: "",
           message: parsed.message,
-          data: parsed,
+          data: parsed.data,
           lastUpdatedAt: new Date().toISOString(),
         });
       } catch (error) {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setCoverageSummaryState({
           loading: false,
           status: "error",
@@ -766,10 +745,8 @@ export const ConditionLogsTab = ({
     };
 
     void loadCoverageSummary();
-    return () => {
-      cancelled = true;
-    };
-  }, [shouldUseStoredGridAnalytics, projectId]);
+    return () => controller.abort();
+  }, [shouldUseStoredGridAnalytics, projectId, comparisonSiteScenarioId, siteScenarioListRevision]);
 
   const normalizedRows = useMemo(() => {
     if (!Array.isArray(locations) || locations.length === 0) return [];
@@ -1274,16 +1251,6 @@ export const ConditionLogsTab = ({
     ];
   }, [selectedCondition, lteGridEnabled, gridAnalysis, conditionBuckets, metricLabels]);
 
-  const cdfRsrpData = useMemo(() => {
-    if (lteGridEnabled && gridAnalysis) {
-      return buildCdfData(
-        gridAnalysis.baselineDominantRsrpValues,
-        gridAnalysis.optimizedDominantRsrpValues,
-      );
-    }
-    return buildCdfData(baselineRsrpValues, optimizedRsrpValues);
-  }, [lteGridEnabled, gridAnalysis, baselineRsrpValues, optimizedRsrpValues]);
-
   const siteSectorStats = useMemo(() => {
     const allConditionBuckets = {
       baseline: [],
@@ -1446,24 +1413,18 @@ export const ConditionLogsTab = ({
   const readGridDiffMetric = useMemo(
     () => (grid = {}) => {
       const diff = grid?.difference || {};
-      if (selectedMetricLower === "rsrq") {
-        return toFiniteNumber(
-          diff?.[`diff_${normalizedStoredMetricMode}_rsrq`] ??
-            (normalizedStoredMetricMode !== "avg" ? diff?.diff_avg_rsrq : null),
-        );
-      }
-      if (selectedMetricLower === "sinr" || selectedMetricLower === "snr") {
-        return toFiniteNumber(
-          diff?.[`diff_${normalizedStoredMetricMode}_sinr`] ??
-            (normalizedStoredMetricMode !== "avg" ? diff?.diff_avg_sinr : null),
-        );
-      }
-      return toFiniteNumber(
-        diff?.[`diff_${normalizedStoredMetricMode}_rsrp`] ??
-          (normalizedStoredMetricMode !== "avg" ? diff?.diff_avg_rsrp : null),
-      );
+      const metricKey = `${normalizedStoredMetricMode}_${storedCoverageMetric}`;
+      const delta = toFiniteNumber(diff[`diff_${metricKey}`]);
+      if (delta !== null || normalizedStoredMetricMode === "avg") return delta;
+
+      // Older grid results can have averages without the selected aggregate.
+      const hasBaselineAggregate = toFiniteNumber(grid?.baseline?.[metricKey]) !== null;
+      const hasOptimizedAggregate = toFiniteNumber(grid?.optimized?.[metricKey]) !== null;
+      return hasBaselineAggregate || hasOptimizedAggregate
+        ? null
+        : toFiniteNumber(diff[`diff_avg_${storedCoverageMetric}`]);
     },
-    [selectedMetricLower, normalizedStoredMetricMode],
+    [storedCoverageMetric, normalizedStoredMetricMode],
   );
 
   const storedGridMetricSummary = useMemo(() => {
@@ -1474,7 +1435,6 @@ export const ConditionLogsTab = ({
         optimizedAvg: null,
         baselineValues: [],
         optimizedValues: [],
-        deltaValues: [],
         rangeRows: [],
         totalDeltaGrids: 0,
         upgradedGrids: 0,
@@ -1487,7 +1447,7 @@ export const ConditionLogsTab = ({
       .map((row) =>
         readMetricFromGridMetrics(
           row?.baseline || {},
-          selectedMetricLower,
+          storedCoverageMetric,
           normalizedStoredMetricMode,
         ),
       )
@@ -1496,24 +1456,23 @@ export const ConditionLogsTab = ({
       .map((row) =>
         readMetricFromGridMetrics(
           row?.optimized || {},
-          selectedMetricLower,
+          storedCoverageMetric,
           normalizedStoredMetricMode,
         ),
       )
       .filter(Number.isFinite);
-    const deltaValues = rows.map((row) => readGridDiffMetric(row)).filter(Number.isFinite);
-
     const fallbackRanges = [
       { index: 0, min: -1e9, max: 0, color: "#dc2626", label: "Poor" },
-      { index: 1, min: 0, max: 1e9, color: "#16a34a", label: "Better" },
+      { index: 1, min: 0, max: 0, color: "#64748b", label: "No Change" },
+      { index: 2, min: 0, max: 1e9, color: "#16a34a", label: "Better" },
     ];
     const activeRanges = deltaThresholdRanges.length > 0 ? deltaThresholdRanges : fallbackRanges;
-    const rangeRows = activeRanges.map((range) => ({
+    const rangeRowsByIndex = new Map(activeRanges.map((range) => [range.index, {
       key: `${range.index}-${range.label}`,
       label: range.label,
       color: range.color,
       count: 0,
-    }));
+    }]));
 
     let upgradedGrids = 0;
     let poorGrids = 0;
@@ -1522,12 +1481,8 @@ export const ConditionLogsTab = ({
     rows.forEach((row) => {
       const deltaValue = readGridDiffMetric(row);
       if (!Number.isFinite(deltaValue)) return;
-      const matchedRange = matchThresholdRange(deltaValue, activeRanges);
-
-      const rangeIndex = matchedRange?.index;
-      if (Number.isFinite(rangeIndex) && rangeRows[rangeIndex]) {
-        rangeRows[rangeIndex].count += 1;
-      }
+      const rangeRow = rangeRowsByIndex.get(matchThresholdRange(deltaValue, activeRanges)?.index);
+      if (rangeRow) rangeRow.count += 1;
 
       if (deltaValue > 0) {
         upgradedGrids += 1;
@@ -1538,14 +1493,10 @@ export const ConditionLogsTab = ({
       }
     });
 
-    const totalDeltaGrids = rangeRows.reduce(
-      (sum, row) => sum + Number(row?.count || 0),
-      0,
-    );
-    const rangeRowsWithPercent = rangeRows.map((row) => ({
+    const totalDeltaGrids = upgradedGrids + poorGrids + noChangeGrids;
+    const rangeRowsWithPercent = Array.from(rangeRowsByIndex.values(), (row) => ({
       ...row,
-      percentage:
-        totalDeltaGrids > 0 ? (Number(row.count || 0) / totalDeltaGrids) * 100 : 0,
+      percentage: totalDeltaGrids > 0 ? (row.count / totalDeltaGrids) * 100 : 0,
     }));
 
     const averageValues = (values = []) =>
@@ -1558,8 +1509,7 @@ export const ConditionLogsTab = ({
       optimizedAvg: averageValues(optimizedValues),
       baselineValues,
       optimizedValues,
-      deltaValues,
-      rangeRows: rangeRowsWithPercent,
+      rangeRows: totalDeltaGrids > 0 ? rangeRowsWithPercent : [],
       totalDeltaGrids,
       upgradedGrids,
       poorGrids,
@@ -1567,7 +1517,7 @@ export const ConditionLogsTab = ({
     };
   }, [
     storedGridState.grids,
-    selectedMetricLower,
+    storedCoverageMetric,
     normalizedStoredMetricMode,
     deltaThresholdRanges,
     readGridDiffMetric,
@@ -1596,15 +1546,6 @@ export const ConditionLogsTab = ({
       };
     }
 
-    const fallbackDeltaRanges = [
-      { index: 0, min: -1e9, max: 0, color: "#dc2626", label: "Poor" },
-      { index: 1, min: 0, max: 1e9, color: "#16a34a", label: "Better" },
-    ];
-    const activeDeltaRanges =
-      Array.isArray(deltaThresholdRanges) && deltaThresholdRanges.length > 0
-        ? deltaThresholdRanges
-        : fallbackDeltaRanges;
-
     const counterByIndex = new Map(
       rsrpThresholdRanges.map((range) => [
         range.index,
@@ -1618,10 +1559,7 @@ export const ConditionLogsTab = ({
 
     rows.forEach((grid) => {
       const deltaValue = readGridDiffMetric(grid);
-      if (!Number.isFinite(deltaValue)) return;
-      const deltaMatchedRange = matchThresholdRange(deltaValue, activeDeltaRanges);
-      const quality = classifyDeltaQuality(deltaMatchedRange?.label, deltaValue);
-      if (quality !== "poor") return;
+      if (!Number.isFinite(deltaValue) || deltaValue >= 0) return;
 
       poorGridCount += 1;
 
@@ -1650,7 +1588,7 @@ export const ConditionLogsTab = ({
     });
 
     return {
-      rows: rsrpThresholdRanges.map((range) => {
+      rows: poorGridCount > 0 ? rsrpThresholdRanges.map((range) => {
         const counts = counterByIndex.get(range.index) || {
           baselineCount: 0,
           optimizedCount: 0,
@@ -1663,7 +1601,7 @@ export const ConditionLogsTab = ({
           baselineCount: counts.baselineCount,
           optimizedCount: counts.optimizedCount,
         };
-      }),
+      }) : [],
       poorGridCount,
       baselineSampleCount,
       optimizedSampleCount,
@@ -1671,7 +1609,6 @@ export const ConditionLogsTab = ({
   }, [
     storedGridState.grids,
     rsrpThresholdRanges,
-    deltaThresholdRanges,
     readGridDiffMetric,
     normalizedStoredMetricMode,
   ]);
@@ -1753,17 +1690,14 @@ export const ConditionLogsTab = ({
     [coverageSummaryState?.data],
   );
 
-  const sectorChangeCount = Number.isFinite(
-    Number(coverageProjectSummary?.changedRowCount),
-  )
-    ? Number(coverageProjectSummary?.changedRowCount)
-    : sectorChangeSummary.changedCount;
+  const sectorChangeCount = coverageProjectSummary?.changedSectorCount ??
+    (shouldUseStoredGridAnalytics ? "N/A" : sectorChangeSummary.changedCount);
 
   const sectorChangeSummaryRows = useMemo(() => {
     const rows = Array.isArray(coverageProjectSummary?.changedSectors)
       ? coverageProjectSummary.changedSectors
       : [];
-    if (rows.length > 0) return rows.slice(0, 80);
+    if (shouldUseStoredGridAnalytics) return rows.slice(0, 80);
 
     const fallbackRows = [];
     sectorChangeSummary.topImproved.forEach((row) => {
@@ -1783,42 +1717,39 @@ export const ConditionLogsTab = ({
       });
     });
     return fallbackRows.slice(0, 80);
-  }, [coverageProjectSummary?.changedSectors, sectorChangeSummary]);
+  }, [coverageProjectSummary?.changedSectors, sectorChangeSummary, shouldUseStoredGridAnalytics]);
 
   const fallbackBaseline = summarizeMetric(conditionBuckets.baseline, "metricValue").avg;
   const fallbackOptimized = summarizeMetric(conditionBuckets.optimized, "metricValue").avg;
-  const coverageBaselineAvg =
-    shouldUseStoredGridAnalytics &&
-    !(Array.isArray(storedGridState.grids) && storedGridState.grids.length > 0)
-      ? null
-      : Number.isFinite(storedGridMetricSummary.baselineAvg)
-        ? storedGridMetricSummary.baselineAvg
-        : fallbackBaseline;
-  const coverageOptimizedAvg =
-    shouldUseStoredGridAnalytics &&
-    !(Array.isArray(storedGridState.grids) && storedGridState.grids.length > 0)
-      ? null
-      : Number.isFinite(storedGridMetricSummary.optimizedAvg)
-        ? storedGridMetricSummary.optimizedAvg
-        : fallbackOptimized;
+  const coverageBaselineAvg = shouldUseStoredGridAnalytics
+    ? storedGridMetricSummary.baselineAvg
+    : fallbackBaseline;
+  const coverageOptimizedAvg = shouldUseStoredGridAnalytics
+    ? storedGridMetricSummary.optimizedAvg
+    : fallbackOptimized;
+  const coverageMetricLabel = shouldUseStoredGridAnalytics
+    ? formatMetricLabel(storedCoverageMetric, metricLabels)
+    : selectedMetricLabel;
+  const hasComparableGrids = storedGridMetricSummary.totalDeltaGrids > 0;
 
   const gridBaselineOptimizedCdfData = useMemo(() => {
-    const storedCdf = buildCdfData(
-      storedGridMetricSummary.baselineValues,
-      storedGridMetricSummary.optimizedValues,
+    return buildCdfData(
+      shouldUseStoredGridAnalytics
+        ? storedGridMetricSummary.baselineValues
+        : conditionBuckets.baseline.map((row) => row.metricValue),
+      shouldUseStoredGridAnalytics
+        ? storedGridMetricSummary.optimizedValues
+        : conditionBuckets.optimized.map((row) => row.metricValue),
       70,
     );
-    if (storedCdf.length > 0) return storedCdf;
-    return cdfRsrpData;
   }, [
     storedGridMetricSummary.baselineValues,
     storedGridMetricSummary.optimizedValues,
-    cdfRsrpData,
+    shouldUseStoredGridAnalytics,
+    conditionBuckets,
   ]);
 
-  const hasStoredGrids = Array.isArray(storedGridState.grids) && storedGridState.grids.length > 0;
-
-  if (!normalizedRows.length && !hasStoredGrids) {
+  if (!normalizedRows.length && !shouldUseStoredGridAnalytics) {
     return (
       <EmptyState
         icon={BarChart3}
@@ -1829,19 +1760,31 @@ export const ConditionLogsTab = ({
 
   return (
     <div className="space-y-4">
+      {shouldUseStoredGridAnalytics && (
+        <p className="text-xs text-slate-300">
+          Comparing Baseline with Optimized Scenario {comparisonGridScenarioId}
+        </p>
+      )}
+      {shouldUseStoredGridAnalytics && !storedGridState.hasComparisonGrid && (
+        <p role="status" className="text-xs text-slate-300">
+          {storedGridState.loading
+            ? "Loading grid analytics…"
+            : storedGridState.error || `No stored grid analytics available for Scenario ${comparisonGridScenarioId}.`}
+        </p>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <StatCard
           icon={BarChart3}
           label="Avg Baseline"
           value={toMetricDisplay(coverageBaselineAvg)}
-          subValue={selectedMetricLabel}
+          subValue={coverageMetricLabel}
           color="red"
         />
         <StatCard
           icon={BarChart3}
           label="Avg Optimized"
           value={toMetricDisplay(coverageOptimizedAvg)}
-          subValue={selectedMetricLabel}
+          subValue={coverageMetricLabel}
           color="green"
         />
         <button
@@ -1851,9 +1794,9 @@ export const ConditionLogsTab = ({
         >
           <StatCard
             icon={BarChart3}
-            label="No Of Sector Change"
+            label="Changed Sectors"
             value={sectorChangeCount}
-            subValue="Compared: site_prediction vs site_prediction_optimized"
+            subValue={shouldUseStoredGridAnalytics ? `Scenario ${comparisonSiteScenarioId} site configurations` : undefined}
             color="yellow"
           />
         </button>
@@ -1863,7 +1806,7 @@ export const ConditionLogsTab = ({
         <StatCard
           icon={Grid3X3}
           label="Upgraded Grids"
-          value={storedGridMetricSummary.upgradedGrids}
+          value={hasComparableGrids ? storedGridMetricSummary.upgradedGrids : "N/A"}
           subValue="Delta > 0"
           color="green"
         />
@@ -1875,7 +1818,7 @@ export const ConditionLogsTab = ({
           <StatCard
             icon={Grid3X3}
             label="Poor Grids"
-            value={storedGridMetricSummary.poorGrids}
+            value={hasComparableGrids ? storedGridMetricSummary.poorGrids : "N/A"}
             subValue={`Delta < 0 (click for ${metricLabels.rsrp || "RSRP"} histogram)`}
             color="orange"
           />
@@ -1883,7 +1826,7 @@ export const ConditionLogsTab = ({
         <StatCard
           icon={Grid3X3}
           label="No Change Grids"
-          value={storedGridMetricSummary.noChangeGrids}
+          value={hasComparableGrids ? storedGridMetricSummary.noChangeGrids : "N/A"}
           subValue="Delta = 0"
           color="blue"
         />
@@ -1892,7 +1835,7 @@ export const ConditionLogsTab = ({
       {showPoorGridHistogram ? (
         <ChartContainer
           title={`Poor Grid ${metricLabels.rsrp || "RSRP"} Histogram`}
-          subtitle={`Baseline (green) vs Optimized (red) by ${metricLabels.rsrp || "RSRP"} threshold ranges`}
+          subtitle={`Baseline vs Optimized by ${metricLabels.rsrp || "RSRP"} threshold ranges`}
           icon={BarChart3}
         >
           {poorGridRsrpHistogram.rows.length === 0 ? (
@@ -1932,13 +1875,13 @@ export const ConditionLogsTab = ({
                   <Bar
                     dataKey="baselineCount"
                     name="Baseline"
-                    fill="#22c55e"
+                    fill={CONDITION_COLORS.baseline}
                     radius={[6, 6, 0, 0]}
                   />
                   <Bar
                     dataKey="optimizedCount"
                     name="Optimized"
-                    fill="#ef4444"
+                    fill={CONDITION_COLORS.optimized}
                     radius={[6, 6, 0, 0]}
                   />
                 </BarChart>
@@ -1976,8 +1919,8 @@ export const ConditionLogsTab = ({
           <div className="text-xs text-slate-400">
             Baseline Rows: {coverageProjectSummary?.baselineTotalRows ?? "N/A"} | Optimized
             Rows: {coverageProjectSummary?.optimizedTotalRows ?? "N/A"} | Matched:{" "}
-            {coverageProjectSummary?.matchedOptimizedRows ?? "N/A"} | Changed:{" "}
-            {sectorChangeCount}
+            {coverageProjectSummary?.matchedOptimizedRows ?? "N/A"} | Changed Rows:{" "}
+            {coverageProjectSummary?.changedRowCount ?? "N/A"}
           </div>
           <div className="text-xs text-slate-400">
             {coverageSummaryState.status === "error"
@@ -2106,8 +2049,8 @@ export const ConditionLogsTab = ({
         </ChartContainer>
 
         <ChartContainer
-          title="Grid CDF"
-          subtitle="Cumulative distribution of baseline vs optimized grid values"
+          title={shouldUseStoredGridAnalytics ? "Grid CDF" : "Signal CDF"}
+          subtitle={`Cumulative distribution of baseline vs optimized ${coverageMetricLabel}`}
           icon={BarChart3}
         >
           {gridBaselineOptimizedCdfData.length === 0 ? (
@@ -2118,7 +2061,8 @@ export const ConditionLogsTab = ({
                 <CartesianGrid {...CHART_CONFIG.grid} />
                 <XAxis
                   dataKey="value"
-                  reversed={true}
+                  type="number"
+                  domain={["dataMin", "dataMax"]}
                   tick={{ fill: "#9CA3AF", fontSize: 12 }}
                   tickFormatter={(v) => toMetricDisplay(toFiniteNumber(v))}
                 />

@@ -684,6 +684,7 @@ const UnifiedMapSidebar = ({
   setSitePredictionScenarioId,
   sitePredictionScenarioOptions = [],
   onDeleteSitePredictionScenario,
+  onOptimizationScenarioChange,
   modeMethod,
   setModeMethod,
   siteLabelField = "none",
@@ -2463,7 +2464,7 @@ const UnifiedMapSidebar = ({
       currentScenarioId <= 0 ||
       !validScenarioIds.includes(currentScenarioId)
     ) {
-      const nextScenarioId = Math.max(...validScenarioIds);
+      const nextScenarioId = validScenarioIds.includes(1) ? 1 : Math.max(...validScenarioIds);
       // L3DEBUG-START
       logL3ParentEffect("select valid stored-grid scenario", {
         normalizedStoredGridVersion,
@@ -2493,6 +2494,21 @@ const UnifiedMapSidebar = ({
   const unifiedScenarioControlVisible =
     siteScenarioControlVisible || storedScenarioControlVisible;
 
+  const getLinkedSiteScenarioId = useCallback((item) => {
+    const explicit = Number(
+      item?.site_prediction_scenario_id ?? item?.sitePredictionScenarioId,
+    );
+    if (Number.isFinite(explicit) && explicit > 0) return explicit;
+
+    const targetType = String(item?.target_type || item?.targetType || "")
+      .trim()
+      .toLowerCase();
+    const targetId = String(item?.target_id || item?.targetId || "").trim();
+    if (!targetType.includes("manual_site_prediction")) return null;
+    const match = targetId.match(/site_prediction_scenario[_-](\d+)/i);
+    return match ? Number(match[1]) : null;
+  }, []);
+
   const unifiedScenarioOptions = useMemo(() => {
     const optionsByKey = new Map();
     const addSiteOption = (item, scenarioId) => {
@@ -2509,20 +2525,6 @@ const UnifiedMapSidebar = ({
         renamable: false,
         source: "site",
       });
-    };
-    const getLinkedSiteScenarioId = (item) => {
-      const explicit = Number(
-        item?.site_prediction_scenario_id ?? item?.sitePredictionScenarioId,
-      );
-      if (Number.isFinite(explicit) && explicit > 0) return explicit;
-
-      const targetType = String(item?.target_type || item?.targetType || "")
-        .trim()
-        .toLowerCase();
-      const targetId = String(item?.target_id || item?.targetId || "").trim();
-      if (!targetType.includes("manual_site_prediction")) return null;
-      const match = targetId.match(/site_prediction_scenario[_-](\d+)/i);
-      return match ? Number(match[1]) : null;
     };
     const addGridOption = (item, scenarioId) => {
       const parsedScenarioId = Number(scenarioId);
@@ -2581,6 +2583,7 @@ const UnifiedMapSidebar = ({
       (a, b) => Number(a.scenario_id) - Number(b.scenario_id),
     );
   }, [
+    getLinkedSiteScenarioId,
     getStoredGridPublicScenarioId,
     sitePredictionScenarioOptions,
     siteScenarioControlVisible,
@@ -2705,10 +2708,19 @@ const UnifiedMapSidebar = ({
       if (Number.isFinite(gridScenarioId) && gridScenarioId > 0) {
         handleStoredGridScenarioChange(gridScenarioId);
       }
+      const linkedGridOption = gridScenarioId > 0 ? null : storedGridScenarioOptions.find(
+        (item) => getLinkedSiteScenarioId(item) === siteScenarioId,
+      );
+      const comparisonGridScenarioId = gridScenarioId || getStoredGridPublicScenarioId(linkedGridOption) || siteScenarioId;
+      onOptimizationScenarioChange?.(comparisonGridScenarioId, siteScenarioId || comparisonGridScenarioId);
     },
     [
+      getLinkedSiteScenarioId,
+      getStoredGridPublicScenarioId,
       handleStoredGridScenarioChange,
+      onOptimizationScenarioChange,
       setSitePredictionScenarioId,
+      storedGridScenarioOptions,
     ],
   );
 

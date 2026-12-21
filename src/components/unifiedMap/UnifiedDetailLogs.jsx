@@ -107,6 +107,7 @@ const ConditionLogsTab = lazy(() =>
   })),
 );
 const InsightsTab = lazy(() => import("./tabs/InsightsTab"));
+const VideoTestSummaryTab = lazy(() => import("./tabs/VideoTestSummaryTab"));
 
 const DEFAULT_DATA_FILTERS = {
   providers: [],
@@ -1431,6 +1432,11 @@ function UnifiedDetailLogs({
   isDeltaSiteGridMode = false,
   deltaGridScope = "selected",
   storedGridMetricMode = "avg",
+  comparisonGridScenarioId,
+  comparisonSiteScenarioId,
+  storedGridTechnology = "ALL",
+  storedGridUpdatedAt = null,
+  siteScenarioListRevision = 0,
   conditionLogsLocations = [],
   conditionSectorLocations = [],
   mapPlotLocations = [],
@@ -1734,6 +1740,12 @@ function UnifiedDetailLogs({
     return filteredRawLocations.length > 0 ? filteredRawLocations : filteredLocations;
   }, [rawFilteredLocations, allFilteredLocations, filteredRawLocations, filteredLocations]);
 
+  const videoSessionIds = useMemo(() => {
+    const ids = sessionIds.filter((id) => /^\d+$/.test(String(id).trim())).map(Number);
+    return [...new Set(ids.filter((id) => id > 0 && id <= 2_147_483_647))];
+  }, [sessionIds]);
+  const hasVideoSessions = videoSessionIds.length > 0;
+
   const availableTabs = useMemo(() => {
     let tabs = [...TABS];
     const isSiteLayerVisible = Boolean(enableSiteToggle && (showSiteMarkers || showSiteSectors));
@@ -1752,6 +1764,9 @@ function UnifiedDetailLogs({
     if (showSubSession) {
       tabs.push({ id: "subSession", label: "Sub Session" });
     }
+    if (hasVideoSessions) {
+      tabs.push({ id: "videoTestSummary", label: "Video Test Summary" });
+    }
     if (showInsights) {
       tabs.push({ id: "insights", label: "Insights" });
     }
@@ -1767,6 +1782,7 @@ function UnifiedDetailLogs({
     showN78Neighbors,
     n78NeighborData,
     showSubSession,
+    hasVideoSessions,
     showInsights,
   ]);
 
@@ -1845,6 +1861,19 @@ function UnifiedDetailLogs({
     sessionIds?.length ? ["network-duration", sessionIds] : null,
     fetchDuration,
     { revalidateOnFocus: false, shouldRetryOnError: false }
+  );
+
+  const {
+    data: videoTests,
+    isLoading: videoTestsLoading,
+    error: videoTestsError,
+    mutate: reloadVideoTests,
+  } = useSWR(
+    activeTab === "videoTestSummary" && hasVideoSessions
+      ? ["session-video-testing", videoSessionIds]
+      : null,
+    ([, ids]) => adminApi.getSessionVideoTesting(ids),
+    { shouldRetryOnError: false },
   );
 
   const stats = useMemo(() => calculateStats(filteredLocations, selectedMetric), [filteredLocations, selectedMetric]);
@@ -2659,6 +2688,11 @@ function UnifiedDetailLogs({
               isDeltaSiteGridMode={isDeltaSiteGridMode}
               deltaGridScope={deltaGridScope}
               storedGridMetricMode={storedGridMetricMode}
+              comparisonGridScenarioId={comparisonGridScenarioId}
+              comparisonSiteScenarioId={comparisonSiteScenarioId}
+              storedGridTechnology={storedGridTechnology}
+              storedGridUpdatedAt={storedGridUpdatedAt}
+              siteScenarioListRevision={siteScenarioListRevision}
               viewport={viewport}
               expanded={expanded}
               metricLabels={metricLabels}
@@ -2757,6 +2791,16 @@ function UnifiedDetailLogs({
               selectedSubSessionTargets={selectedSubSessionTargets}
               onSubSessionSelect={onSubSessionSelect}
               metricLabels={metricLabels}
+            />
+          )}
+
+          {activeTab === "videoTestSummary" && hasVideoSessions && (
+            <VideoTestSummaryTab
+              sessionIds={videoSessionIds}
+              results={videoTests}
+              loading={videoTestsLoading}
+              error={videoTestsError}
+              onRetry={reloadVideoTests}
             />
           )}
         </Suspense>
