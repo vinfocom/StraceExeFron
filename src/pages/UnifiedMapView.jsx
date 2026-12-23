@@ -364,7 +364,7 @@ const SITE_CLUSTER_COLOR_PATTERN =
 // in the Color By / KPI Filters field dropdown.
 const HIDDEN_MAC_DETAIL_FIELDS = new Set([
   "ps", "ps_data", "cs", "cs_data", "sub_session_detail", "sub_session_details",
-  "ca_cc", "ca_cc_count", "altitude",
+  "altitude",
 ]);
 
 const SITE_OPERATOR_COLOR_PREFIX = "operator:";

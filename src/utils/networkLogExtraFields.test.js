@@ -6,6 +6,7 @@ import {
   parseNetworkLogExtraFields,
 } from './networkLogExtraFields.js';
 import { createNetworkLogCacheSnapshot } from '../features/unified-map/data/networkLogDataset.js';
+import { summarizeWebTiming } from './webTiming.js';
 
 const headers = {
   'DL THPT': '25.27',
@@ -64,4 +65,46 @@ test('invalid extra JSON is ignored and ordinary rows remain unchanged', () => {
   }
   const sample = { id: 1 };
   assert.equal(normalizeNetworkLogSampleExtras(sample), sample);
+});
+
+test('web timing counts unique probes from L3 rows and preserves unmeasured phases', () => {
+  const timestamp = 1_800_000_000_000;
+  const host = 'api.example.test';
+  const row = (session_id, fields) => normalizeNetworkLogSampleExtras({
+    session_id,
+    extra_json: JSON.stringify({ network_log_fields: fields }),
+  });
+  const success = { web_host: host, web_ts: timestamp, web_ok: true, web_dns_ms: 0 };
+  const summary = summarizeWebTiming([
+    row(1, success),
+    row(1, { ...success, web_ts: String(timestamp), web_ttfb_ms: '20', web_start_to_first_byte_ms: 45 }),
+    row(2, { ...success, web_dns_ms: 10 }),
+    row(1, { web_host: host, web_ts: timestamp + 5000, web_ok: false, web_status: 'TIMEOUT' }),
+    row(1, { web_host: 'example.test', web_ts: timestamp, web_http_code: 502, web_status: 'OK' }),
+    row(1, { web_host: host, web_dns_ms: 99 }),
+  ]);
+
+  assert.equal(summary.attempts, 4);
+  assert.equal(summary.answered, 2);
+  assert.equal(summary.failed, 2);
+  assert.equal(summary.availability, 50);
+  const [api, other] = summary.hosts;
+  assert.equal(api.attempts, 3);
+  assert.deepEqual(api.failures, [['TIMEOUT', 1]]);
+  assert.deepEqual(other.failures, [['HTTP 502', 1]]);
+  assert.deepEqual(api.phases, [
+    { label: 'DNS resolution', count: 2, avg: 5, p95: 10, max: 10 },
+    { label: 'TCP connection', count: 0, avg: null, p95: null, max: null },
+    { label: 'TLS handshake', count: 0, avg: null, p95: null, max: null },
+    { label: 'Request to first byte', count: 1, avg: 20, p95: 20, max: 20 },
+    { label: 'Start to first byte', count: 1, avg: 45, p95: 45, max: 45 },
+  ]);
+});
+
+test('web timing leaves availability blank when probe outcomes are missing', () => {
+  const summary = summarizeWebTiming([{ extra_fields: { web_host: 'api.example.test', web_ts: 1_800_000_000_000 } }]);
+  assert.equal(summary.attempts, 1);
+  assert.equal(summary.unknown, 1);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.availability, null);
 });

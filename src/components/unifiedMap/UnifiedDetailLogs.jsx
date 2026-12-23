@@ -108,6 +108,7 @@ const ConditionLogsTab = lazy(() =>
 );
 const InsightsTab = lazy(() => import("./tabs/InsightsTab"));
 const VideoTestSummaryTab = lazy(() => import("./tabs/VideoTestSummaryTab"));
+const WebTimingTab = lazy(() => import("./tabs/WebTimingTab"));
 
 const DEFAULT_DATA_FILTERS = {
   providers: [],
@@ -1136,7 +1137,7 @@ Technologies: ${dataFilters.technologies?.join(", ") || "None"}
           ) : (
             <>
               <Download className="h-4 w-4" />
-              <span className="hidden sm:inline">Export</span>
+              <span className="hidden sm:inline">Indoor Report</span>
             </>
           )}
         </button>
@@ -1767,6 +1768,7 @@ function UnifiedDetailLogs({
     if (hasVideoSessions) {
       tabs.push({ id: "videoTestSummary", label: "Video Test Summary" });
     }
+    tabs.push({ id: "webTiming", label: "Web Timing" });
     if (showInsights) {
       tabs.push({ id: "insights", label: "Insights" });
     }
@@ -2338,7 +2340,7 @@ function UnifiedDetailLogs({
               ) : (
                 <>
                   <FileText className="h-4 w-4" />
-                  <span className="hidden sm:inline"> PDF</span>
+                  <span className="hidden sm:inline"> Outdoor PDF</span>
                 </>
               )}
             </button>
@@ -2802,6 +2804,9 @@ function UnifiedDetailLogs({
               error={videoTestsError}
               onRetry={reloadVideoTests}
             />
+          )}
+          {activeTab === "webTiming" && (
+            <WebTimingTab locations={rawLocations} loading={isLoading} />
           )}
         </Suspense>
       </div>

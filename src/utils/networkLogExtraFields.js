@@ -14,7 +14,7 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 const missing = value => value === null || value === undefined || (typeof value === 'string' && !value.trim());
 const HIDDEN_EXTRA_FIELD_KEYS = new Set([
   'ps', 'ps_data', 'cs', 'cs_data', 'sub_session_detail', 'sub_session_details',
-  'ca_cc', 'ca_cc_count', 'altitude',
+  'altitude',
 ]);
 
 export const canonicalNetworkLogField = field => {
