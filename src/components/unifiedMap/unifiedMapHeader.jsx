@@ -16,7 +16,6 @@ import {
   Eye,
   Trash2,
   Radio,
-  Download,
 } from "lucide-react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { mapViewApi } from "@/api/apiEndpoints";
@@ -26,7 +25,6 @@ import SiteUploadValidationDialog from "@/components/common/SiteUploadValidation
 import Spinner from "@/components/common/Spinner";
 import ProjectsDropdown from "../project/ProjectsDropdown";
 import DrawingControlsPanel from "../map/layout/DrawingControlsPanel";
-import PredictionExportDialog from "./PredictionExportDialog";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -149,7 +147,6 @@ function UnifiedHeader({
   storedGridOpacity = 0.55,
   setStoredGridOpacity,
   isRestoringFromStorage = false,
-  predictionExportContext,
 }) {
   const { user, logout } = useAuth();
   const { openSettings } = useSettingsDialog();
@@ -200,7 +197,6 @@ function UnifiedHeader({
   const [selectedFile, setSelectedFile] = useState(null);
   const [activeQuickControl, setActiveQuickControl] = useState(null);
   const [openImportDialog, setOpenImportDialog] = useState(false);
-  const [openExportDialog, setOpenExportDialog] = useState(false);
   // Import Site: "file" = upload CSV/XLSX, "project" = copy from another project.
   const [importMode, setImportMode] = useState("file");
   const [sourceProjects, setSourceProjects] = useState([]);
@@ -820,36 +816,7 @@ function UnifiedHeader({
 
             
 
-            <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    size="sm"
-                    title="View"
-                    className="h-9 shrink-0 flex gap-1 items-center bg-slate-700 hover:bg-slate-600 text-white border-slate-600"
-                  >
-                    <Eye className="h-4 w-4" />
-                    <span className="hidden xl:inline">View</span>
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="z-[300] bg-white text-slate-800">
-                  <DropdownMenuItem onClick={() => onViewModeChange?.("map")}>
-                    {viewMode === "map" ? "✓ " : "　"}Map View
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => onViewModeChange?.("indoor")}>
-                    {viewMode === "indoor" ? "✓ " : "　"}Indoor Mode
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => navigate("/dashboard")}>
-                    Dashboard
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => window.location.reload()}>
-                    Reload
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-            </DropdownMenu>
+
 
             {activeQuickControl === "opacity" && (
               <div className="flex max-w-full flex-wrap items-center gap-2 bg-gray-700/80 rounded-lg px-3 py-1.5 border border-gray-600">
@@ -995,20 +962,6 @@ function UnifiedHeader({
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            <Button
-              size="sm"
-              title="Export prediction to PDF"
-              aria-label="Export prediction to PDF"
-              disabled={!effectiveProjectId}
-              onClick={() => setOpenExportDialog(true)}
-              className="h-9 shrink-0 flex gap-1 items-center bg-blue-600 hover:bg-blue-500 text-white"
-            >
-              <Download className="h-4 w-4" />
-              <span className="hidden xl:inline">
-                Export
-              </span>
-            </Button>
-
             {activeQuickControl === "neighbors" && neighborLogsAvailable && (
               <div className="flex max-w-full flex-wrap items-center gap-2 bg-gray-700/80 rounded-lg px-3 py-1.5 border border-gray-600">
                 <span className="text-xs text-gray-300 font-medium">
@@ -1159,7 +1112,7 @@ function UnifiedHeader({
         )}
       </div>
 
-      <div className="order-3 w-full overflow-x-auto xl:order-none xl:w-auto xl:shrink-0">
+      <div className="order-3 flex w-full items-center gap-2 overflow-x-auto xl:order-none xl:w-auto xl:shrink-0">
         {isMapPage && (
           <div className="flex min-w-max justify-center xl:min-w-0">
             <DrawingControlsPanel
@@ -1170,8 +1123,37 @@ function UnifiedHeader({
             />
           </div>
         )}
+          <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    title="View"
+                    className="h-9 shrink-0 flex gap-1 items-center bg-slate-700 hover:bg-slate-600 text-white border-slate-600"
+                  >
+                    <Eye className="h-4 w-4" />
+                    <span className="hidden xl:inline">View</span>
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="z-[300] bg-white text-slate-800">
+                  <DropdownMenuItem onClick={() => onViewModeChange?.("map")}>
+                    {viewMode === "map" ? "✓ " : "　"}Map View
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onViewModeChange?.("indoor")}>
+                    {viewMode === "indoor" ? "✓ " : "　"}Indoor Mode
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => navigate("/dashboard")}>
+                    Dashboard
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => window.location.reload()}>
+                    Reload
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+            </DropdownMenu>
       </div>
-
       <div className="flex min-w-0 shrink-0 items-center gap-2 sm:gap-3">
         <Dialog open={openImportDialog && !siteValidationMessage} onOpenChange={setOpenImportDialog}>
           <DialogContent title="Upload Site Prediction Data" className="sm:max-w-md text-white border-gray-700" style={{ background: "#1f2937" }}>
@@ -1278,14 +1260,6 @@ function UnifiedHeader({
         </Dialog>
 
         <SiteUploadValidationDialog message={siteValidationMessage} onClose={() => setSiteValidationMessage("")} />
-
-        <PredictionExportDialog
-          open={openExportDialog}
-          onOpenChange={setOpenExportDialog}
-          projectId={effectiveProjectId}
-          projectName={project?.project_name}
-          context={predictionExportContext}
-        />
 
         <ProjectsDropdown currentProjectId={effectiveProjectId} />
 

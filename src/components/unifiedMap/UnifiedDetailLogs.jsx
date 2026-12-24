@@ -58,6 +58,7 @@ import { adminApi, homeApi, reportApi, newPdfReportApi } from "@/api/apiEndpoint
 import ReportProgressToast from "./ReportProgressToast";
 import { useAuth } from "@/hooks/useAuth";
 import { getUserCountryCode, getUserProjectRegion } from "@/utils/projectRegion";
+import PredictionExportDialog from "./PredictionExportDialog";
 
 const OverviewTab = lazy(() =>
   import("./tabs/OverviewTab").then((module) => ({
@@ -459,8 +460,13 @@ const ExportDropdown = ({
   indoor,
   outdoor,
   onGeneratePdfExport,
+  onRequestOverviewExport,
+  predictionExportContext,
+  projectName,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const [isPredictionExportOpen, setIsPredictionExportOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [exportType, setExportType] = useState(null);
   const [isExportDialogOpen, setIsExportDialogOpen] = useState(false);
@@ -1084,64 +1090,78 @@ Technologies: ${dataFilters.technologies?.join(", ") || "None"}
 
   return (
     <div className="relative" ref={dropdownRef}>
-      <div className="flex items-center gap-2">
-        <button
-          onClick={exportNetworkSiteCSV}
-          disabled={!hasNetworkSiteExportSource || isExporting}
-          className={`
-            flex items-center gap-2 px-3 py-1.5 rounded-lg font-medium text-sm
-            transition-all duration-200
-            ${hasNetworkSiteExportSource && !isExporting
-              ? "bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white shadow-lg hover:shadow-violet-500/25"
-              : "bg-slate-700 text-slate-400 cursor-not-allowed"
-            }
-          `}
-          title="Download NetworkSite workbook with Map Logs sheet"
-        >
-          {isExporting && exportType === "network-site" ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" />
-              <span className="hidden sm:inline">Exporting...</span>
-            </>
-          ) : (
-            <>
-              <FileSpreadsheet className="h-4 w-4" />
-              <span className="hidden sm:inline">NetworkSite</span>
-            </>
-          )}
-        </button>
+      <button
+        type="button"
+        onClick={() => setIsExportMenuOpen(true)}
+        className="flex h-9 items-center gap-2 rounded-lg bg-gradient-to-r from-green-600 to-emerald-600 px-3 py-1.5 text-sm font-medium text-white shadow-lg transition-all duration-200 hover:from-green-500 hover:to-emerald-500"
+        title="Show export options"
+      >
+        <Download className="h-4 w-4" />
+        <span className="hidden sm:inline">Export</span>
+      </button>
 
-        <button
-          onClick={handleFullExport}
-          disabled={!locations?.length || isExporting}
-          className={`
-            flex items-center gap-2 px-3 py-1.5 rounded-lg font-medium text-sm
-            transition-all duration-200 
-            ${locations?.length && !isExporting
-              ? "bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 text-white shadow-lg hover:shadow-green-500/25"
-              : "bg-slate-700 text-slate-400 cursor-not-allowed"
-            }
-          `}
+      <Dialog open={isExportMenuOpen} onOpenChange={setIsExportMenuOpen}>
+        <DialogContent
+          title="Export options"
+          className="max-w-lg border border-slate-700 bg-slate-900 text-slate-100"
+          style={{ background: "#0f172a", color: "#e2e8f0", border: "1px solid #334155" }}
         >
-          {isExporting && exportType !== "network-site" ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" />
-              <span>
-                {exportType === "excel"
-                  ? "Exporting Excel..."
-                  : exportType === "pdf"
-                    ? "Exporting PDF..."
-                    : "Exporting..."}
-              </span>
-            </>
-          ) : (
-            <>
-              <Download className="h-4 w-4" />
-              <span className="hidden sm:inline">Indoor Report</span>
-            </>
-          )}
-        </button>
-      </div>
+          <DialogHeader>
+            <DialogTitle>Export options</DialogTitle>
+            <DialogDescription style={{ color: "#94a3b8" }}>
+              Choose what you want to export.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2 py-2 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => { setIsExportMenuOpen(false); exportNetworkSiteCSV(); }}
+              disabled={!hasNetworkSiteExportSource || isExporting}
+              className="flex items-center gap-3 rounded-lg border border-violet-500/30 bg-violet-500/10 px-4 py-3 text-left transition hover:bg-violet-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <FileSpreadsheet className="h-5 w-5 text-violet-400" />
+              <span>{isExporting && exportType === "network-site" ? "Exporting NetworkSite..." : "NetworkSite"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { setIsExportMenuOpen(false); handleFullExport(); }}
+              disabled={!locations?.length || isExporting}
+              className="flex items-center gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-left transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download className="h-5 w-5 text-emerald-400" />
+              <span>Indoor Report</span>
+            </button>
+            <button type="button" onClick={() => { setIsExportMenuOpen(false); onRequestOverviewExport?.("kml"); }} className="flex items-center gap-3 rounded-lg border border-blue-500/30 bg-blue-500/10 px-4 py-3 text-left transition hover:bg-blue-500/20">
+              <Download className="h-5 w-5 text-blue-400" /><span>Export KML</span>
+            </button>
+            <button type="button" onClick={() => { setIsExportMenuOpen(false); onRequestOverviewExport?.("ppt"); }} className="flex items-center gap-3 rounded-lg border border-purple-500/30 bg-purple-500/10 px-4 py-3 text-left transition hover:bg-purple-500/20">
+              <FileText className="h-5 w-5 text-purple-400" /><span>L3 Report</span>
+            </button>
+            <button type="button" onClick={() => { setIsExportMenuOpen(false); onRequestOverviewExport?.("download-ppt"); }} className="flex items-center gap-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-left transition hover:bg-sky-500/20">
+              <FileSpreadsheet className="h-5 w-5 text-sky-400" /><span>Download PPT</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsExportMenuOpen(false);
+                setIsPredictionExportOpen(true);
+              }}
+              disabled={!projectId}
+              className="flex items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-left transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <FileText className="h-5 w-5 text-amber-400" /><span>Prediction PDF</span>
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <PredictionExportDialog
+        open={isPredictionExportOpen}
+        onOpenChange={setIsPredictionExportOpen}
+        projectId={projectId}
+        projectName={projectName}
+        context={predictionExportContext}
+      />
 
       <Dialog open={isExportDialogOpen} onOpenChange={setIsExportDialogOpen}>
         <DialogContent
@@ -1448,10 +1468,13 @@ function UnifiedDetailLogs({
   insights = [],
   selectedInsightId = null,
   onInsightSelect,
+  predictionExportContext,
+  projectName,
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState(activeTabExternal || "overview");
+  const [pendingOverviewExport, setPendingOverviewExport] = useState(null);
   const [isGeneratingReport, setIsGeneratingReport] = useState(false);
   // Latest progress reported by the backend while a PDF report is generating.
   const [reportProgress, setReportProgress] = useState(null);
@@ -2564,6 +2587,15 @@ function UnifiedDetailLogs({
             indoor={indoor}
             outdoor={outdoor}
             onGeneratePdfExport={handleExportPdfReport}
+            onRequestOverviewExport={(action) => {
+              setPendingOverviewExport(action);
+              if (activeTab !== "overview") {
+                setActiveTab("overview");
+                onActiveTabExternalChange?.("overview");
+              }
+            }}
+            predictionExportContext={predictionExportContext}
+            projectName={projectName}
           />
 
           <button
@@ -2660,6 +2692,8 @@ function UnifiedDetailLogs({
               gridViewEnabled={gridViewEnabled}
               gridViewSummary={gridViewSummary}
               metricLabels={metricLabels}
+              pendingExportAction={pendingOverviewExport}
+              onPendingExportActionHandled={() => setPendingOverviewExport(null)}
             />
             )}
 

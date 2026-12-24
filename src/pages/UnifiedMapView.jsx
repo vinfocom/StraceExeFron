@@ -8605,7 +8605,6 @@ const UnifiedMapView = () => {
         storedGridOpacity={storedGridOpacity}
         setStoredGridOpacity={setStoredGridOpacity}
         isRestoringFromStorage={isRestoringFromStorage}
-        predictionExportContext={predictionExportContext}
       />
 
       {showAnalytics && (
@@ -8689,6 +8688,8 @@ const UnifiedMapView = () => {
             insights={insights}
             selectedInsightId={selectedInsightId}
             onInsightSelect={setSelectedInsightId}
+            predictionExportContext={predictionExportContext}
+            projectName={project?.project_name}
             sitePredictionVersion={sitePredictionVersion}
             enableGrid={enableGrid}
             gridCellStats={gridCellStats}

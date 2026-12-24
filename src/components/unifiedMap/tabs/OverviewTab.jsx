@@ -399,6 +399,8 @@ export const OverviewTab = ({
   gridViewEnabled = false,
   gridViewSummary = null,
   metricLabels = {},
+  pendingExportAction = null,
+  onPendingExportActionHandled,
 }) => {
   const [searchParams] = useSearchParams();
   const { openSettings: openSettingsDialog } = useSettingsDialog();
@@ -1076,6 +1078,31 @@ export const OverviewTab = ({
     setIsPptBandDialogOpen(true);
   }, [dataFilters, hasProjectPolygon, isGeneratingPpt, isTaiwanUser, pptBandOptions, pptTechnologyOptions]);
 
+  useEffect(() => {
+    if (!pendingExportAction) return;
+
+    if (pendingExportAction === "kml") {
+      handleDownloadKml();
+    } else if (pendingExportAction === "ppt") {
+      handlePptButtonClick();
+    } else if (pendingExportAction === "download-ppt") {
+      if (readyPpt) {
+        downloadReadyPpt(readyPpt);
+      } else {
+        toast.info("Generate the L3 Report first, then download the PPT.");
+      }
+    }
+
+    onPendingExportActionHandled?.();
+  }, [
+    downloadReadyPpt,
+    handleDownloadKml,
+    handlePptButtonClick,
+    onPendingExportActionHandled,
+    pendingExportAction,
+    readyPpt,
+  ]);
+
   const isUnknownOrEmpty = useCallback((value) => {
     if (!value) return true;
     const normalized = value.toString().trim().toLowerCase();
@@ -1427,40 +1454,6 @@ export const OverviewTab = ({
           <span className="text-red-400 text-sm">{error}</span>
         </div>
       )}
-
-      <div className="flex flex-wrap justify-end gap-2">
-        <button
-          type="button"
-          onClick={handleDownloadKml}
-          disabled={plottedExportLocations.length === 0}
-          title="Export plotted Unified Map logs as KML"
-          className="inline-flex items-center gap-1.5 rounded-md border border-blue-500/50 bg-blue-600/15 px-2.5 py-1.5 text-xs font-medium text-blue-200 transition hover:bg-blue-600/25 disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-800 disabled:text-slate-500"
-        >
-          <Download className="h-3.5 w-3.5" />
-          Export KML
-        </button>
-        <button
-          type="button"
-          onClick={handlePptButtonClick}
-          disabled={isGeneratingPpt}
-          title={isGeneratingPpt ? (pptPercent != null ? `Generating PPT ${pptPercent}%` : "Preparing PPT") : "Download PPT"}
-          className="inline-flex items-center gap-1.5 rounded-md border border-purple-500/50 bg-purple-600/15 px-2.5 py-1.5 text-xs font-medium text-purple-200 transition hover:bg-purple-600/25 disabled:cursor-wait disabled:opacity-60"
-        >
-          {isGeneratingPpt && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {isGeneratingPpt ? (pptPercent != null ? `Generating ${pptPercent}%` : "Preparing PPT…") : "PPT"}
-        </button>
-        {readyPpt && (
-          <button
-            type="button"
-            onClick={() => downloadReadyPpt(readyPpt)}
-            title="Download the generated PowerPoint report"
-            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/50 bg-emerald-600/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-600/25"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Download PPT
-          </button>
-        )}
-      </div>
 
       <Dialog open={isPptBandDialogOpen} onOpenChange={setIsPptBandDialogOpen}>
         <DialogContent
