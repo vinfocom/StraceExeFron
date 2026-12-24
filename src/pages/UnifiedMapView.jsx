@@ -33,6 +33,7 @@ import {
 } from "@/lib/googleMapsLoader";
 import NetworkPlannerMap from "@/components/unifiedMap/NetworkPlannerMap";
 import UnifiedHeader from "@/components/unifiedMap/unifiedMapHeader";
+import IndoorKpiImageGallery from "@/components/unifiedMap/IndoorKpiImageGallery";
 import MapLegend from "@/components/map/MapLegend";
 import SiteLegend from "@/components/unifiedMap/SiteLegend";
 import DrawingToolsLayer from "@/components/map/tools/DrawingToolsLayer";
@@ -1997,6 +1998,7 @@ const UnifiedMapView = () => {
   const [isSideOpen, setIsSideOpen] = useState(false);
   const [shouldRenderSidebar, setShouldRenderSidebar] = useState(false);
   const [showAnalytics, setShowAnalytics] = useState(false);
+  const [viewMode, setViewMode] = useState("map");
   const mapSnapshotContainerRef = useRef(null);
   const [analyticsActiveTab, setAnalyticsActiveTab] = useState("overview");
   const [showInsights, setShowInsights] = useState(false);
@@ -8538,13 +8540,13 @@ const UnifiedMapView = () => {
         Map loading error: {mapsConfigError}
       </div>
     );
-  if (loadError)
+  if (loadError && viewMode !== "indoor")
     return (
       <div className="flex items-center justify-center h-screen text-red-500">
         Map loading error: {getGoogleMapsErrorMessage(loadError)}
       </div>
     );
-  if (!isLoaded)
+  if (!isLoaded && viewMode !== "indoor")
     return (
       <div className="flex items-center justify-center h-screen">
         <Spinner />
@@ -8580,6 +8582,8 @@ const UnifiedMapView = () => {
         onUIChange={handleUIChange}
         onFillWithLogs={handleFillWithLogs}
         onOpenMultiView={handleNavigateToMultiView}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
         gridViewEnabled={enableGrid}
         onGridViewToggle={setEnableGrid}
         canEnableGridView={canEnableUnifiedGridView}
@@ -9406,6 +9410,9 @@ const UnifiedMapView = () => {
                 .reverse()
                 .find((item) => item?.type === "polyline" && item?.terrainMode && item?.elevationProfile?.length > 1)}
             />
+          )}
+          {viewMode === "indoor" && (
+            <IndoorKpiImageGallery sessionIds={sessionIds} countryCode={reportCountry} />
           )}
         </div>
       </div>

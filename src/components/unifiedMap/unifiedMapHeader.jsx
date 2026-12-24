@@ -127,6 +127,8 @@ function UnifiedHeader({
   ui,
   onSettingsSaved,
   onOpenMultiView,
+  viewMode = "map",
+  onViewModeChange,
   gridViewEnabled = false,
   onGridViewToggle,
   canEnableGridView = false,
@@ -818,8 +820,7 @@ function UnifiedHeader({
 
             
 
-            {!isElectronRuntime && (
-              <DropdownMenu>
+            <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
                     type="button"
@@ -832,20 +833,23 @@ function UnifiedHeader({
                     <ChevronDown className="h-3.5 w-3.5" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="bg-white text-slate-800">
+                <DropdownMenuContent align="end" className="z-[300] bg-white text-slate-800">
+                  <DropdownMenuItem onClick={() => onViewModeChange?.("map")}>
+                    {viewMode === "map" ? "✓ " : "　"}Map View
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onViewModeChange?.("indoor")}>
+                    {viewMode === "indoor" ? "✓ " : "　"}Indoor Mode
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => navigate("/dashboard")}>
                     Dashboard
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => navigate("/mapview")}>
-                    Map View
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => window.location.reload()}>
                     Reload
                   </DropdownMenuItem>
                 </DropdownMenuContent>
-              </DropdownMenu>
-            )}
+            </DropdownMenu>
 
             {activeQuickControl === "opacity" && (
               <div className="flex max-w-full flex-wrap items-center gap-2 bg-gray-700/80 rounded-lg px-3 py-1.5 border border-gray-600">

@@ -1426,6 +1426,12 @@ export const indoorPlanningApi = {
   createProject: (payload) => api.post("/api/IndoorPlanning/projects", payload),
   getProject: (id) => api.get(`/api/IndoorPlanning/projects/${id}`),
   saveFloor: (id, payload) => api.put(`/api/IndoorPlanning/projects/${id}/floor`, payload),
+  getSessionKpiImage: (sessionId, kpi, countryCode, config = {}) =>
+    api.get(`/api/IndoorPlanning/sessions/${encodeURIComponent(sessionId)}/kpi-images/${encodeURIComponent(kpi)}`, {
+      ...config,
+      params: { ...(config.params || {}), ...(countryCode ? { country_code: countryCode } : {}) },
+      responseType: "blob",
+    }),
 };
 
 export const adminApi = {
